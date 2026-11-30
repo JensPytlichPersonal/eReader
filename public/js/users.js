@@ -1,4 +1,8 @@
 import { api, requireUser, escapeHtml, formatDate, toast } from './api.js';
+import { forgetOpenBook } from './resume.js';
+
+// No book is open here, so a fresh start of the home screen app opens the library (see resume.js).
+forgetOpenBook();
 
 const list = document.getElementById('list');
 const form = document.getElementById('add-form');

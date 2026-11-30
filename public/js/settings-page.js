@@ -1,5 +1,9 @@
 import { api, requireUser, guessDeviceName, formatDate } from './api.js';
 import { loadSettings, saveSettings, applyTheme, resolveSkin, fontOptions, adoptAccountFont, saveAccountFont } from './settings.js';
+import { forgetOpenBook } from './resume.js';
+
+// No book is open here, so a fresh start of the home screen app opens the library (see resume.js).
+forgetOpenBook();
 
 const s = loadSettings();
 const device = document.getElementById('device');
