@@ -62,8 +62,8 @@ desktop browser. No animations, big tap targets, high contrast, paginated text.
   Conversion runs in the background. The same file is never added twice, and the same book in another
   file is flagged as a possible duplicate.
 - **Installable, and readable offline.** Add it to the home screen on iOS or Android for a full-screen
-  app. When served over https, every book you open is kept on the device, all of it, so it can be read
-  without a connection.
+  app. Started again from the home screen, it opens the book that was open. When served over https, every
+  book you open is kept on the device, all of it, so it can be read without a connection.
 
 ## Quick start
 
@@ -197,7 +197,12 @@ third of the screen for the next page, the left third for the previous page, the
 Swiping can be turned off there if your device registers accidental swipes.
 
 **iPhone and iPad.** Open it in Safari, tap Share, then *Add to Home Screen*. It runs full screen
-without browser chrome; the safe areas around the notch and home indicator are respected.
+without browser chrome; the safe areas around the notch and home indicator are respected. iOS ends a home
+screen app that has been in the background for a while, and the app then starts again at the library. So
+the book open in the reader is noted on the device, and a fresh start of the app goes straight back into
+it, at your place. Going back to the library takes the note away, and so does a book that can't be shown,
+so the app then starts at the library. Only the app on the home screen goes back into a book: in a browser
+tab the library stays the library.
 
 **Kindle.** The browser of a Kindle Paperwhite (10th generation) is too old for the app's scripts, so
 the server sends that browser a converted copy of them. Every other browser gets the scripts as they
@@ -734,7 +739,7 @@ Layout of the code:
 
 - `server/` Express app, SQLite schema (`node:sqlite`), session auth, upload, progress and series API, the lookup online (`lookup.js`, which asks `openlibrary.js` and `hardcover.js`), `duplicates.js`, which finds books that are in the library twice, `missing.js`, which finds the books a series lacks, `genres.js`, which keeps the books' genres, `fixes.js`, which keeps the fixes to the books' text, `search.js`, which finds words in a book's text, `epub-export.js`, which makes a book's EPUB download, and `kindle-scripts.js`, which sends the Kindle's browser a copy of the scripts in `public/js` converted for it (with esbuild, an optional dependency used only for this)
 - `server/converters/` one module per format plus the shared HTML normaliser, chunker, bundle writer and the patterns for watermarks and credit lines, `series.js`, which finds series in metadata and titles, `isbn.js`, which reads and checks ISBNs, and `zip.js`, which reads and writes ZIP files
-- `public/` the web app: library (`js/library.js`, which places the books a series lacks with `js/missing.js` and sorts books into sections by author or genre with `js/groups.js`), reader (`js/reader.js`), settings, users, service worker
+- `public/` the web app: library (`js/library.js`, which places the books a series lacks with `js/missing.js` and sorts books into sections by author or genre with `js/groups.js`), reader (`js/reader.js`), `js/resume.js`, which takes the home screen app back into the book that was open when it starts again, settings, users, service worker
 - `test/` tests and fixture builders (an EPUB writer on the server's ZIP writer, a MOBI writer with PalmDOC compression, a PDF writer)
 
 ## License

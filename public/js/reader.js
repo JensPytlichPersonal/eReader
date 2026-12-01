@@ -4,6 +4,7 @@
 import { api, ApiError, toast, escapeHtml, guessDeviceName, registerServiceWorker, formatDate } from './api.js';
 import { loadSettings, saveSettings, applyTheme, resolveSkin, applyTypography, fontOptions, fontReady, adoptAccountFont, saveAccountFont, effectiveTheme } from './settings.js';
 import { PdfPageView } from './pdf-view.js';
+import { forgetOpenBook, noteOpenBook } from './resume.js';
 
 registerServiceWorker();
 
@@ -1625,6 +1626,9 @@ function bindInput() {
     else { checkRemote(); checkAccountFont(); }
   });
   window.addEventListener('pagehide', () => flushSync({ keepalive: true }));
+  // Back to the book from the back-forward cache, such as with a swipe from the library, which took the note
+  // away. This module does not run again then, so the book is noted here.
+  window.addEventListener('pageshow', (e) => { if (e.persisted && els.loading.classList.contains('hidden')) noteOpenBook(bookId); });
   window.addEventListener('online', () => { if (state.dirty) flushSync(); });
   setInterval(checkRemote, 30000);
 }
@@ -1679,6 +1683,8 @@ async function keepOffline() {
 // ---------------------------------------------------------------- start
 /** Says why the book can't be shown. On the home screen the app has no browser buttons, so it offers a reload and the way back. */
 function showProblem(html) {
+  // A fresh start of the home screen app opens the library, not this book again (see resume.js).
+  forgetOpenBook();
   els.loading.innerHTML = `<div class="problem"><p>${html}</p><div class="row"><button class="btn" id="btn-retry">Reload</button><a class="btn" href="${escapeHtml($('btn-back').getAttribute('href'))}">Library</a></div></div>`;
   $('btn-retry').addEventListener('click', () => location.reload());
 }
@@ -1764,6 +1770,8 @@ async function init() {
   updateStatus();
   if (state.dirty) scheduleSync(300);
   els.loading.classList.add('hidden');
+  // The book shows, so a fresh start of the home screen app comes back to it (see resume.js).
+  noteOpenBook(bookId);
   // A font that arrives after this first layout (a slow connection, a weight not loaded yet) moves the page breaks.
   const fontsArrived = debounce(() => { if (state.mode === 'text') relayout(); }, 150);
   document.fonts?.addEventListener?.('loadingdone', fontsArrived);

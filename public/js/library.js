@@ -2,6 +2,12 @@ import { api, ApiError, requireUser, escapeHtml, formatDate, toast, registerServ
 import { loadSettings, applyTheme, adoptAccountFont } from './settings.js';
 import { gaps, inOrder, missingBooks } from './missing.js';
 import { authorKey, authorNames, authorOrder, genreKey, mostCommon, sections } from './groups.js';
+import { forgetOpenBook, resumeOnStart } from './resume.js';
+
+// A home screen app that iOS ended starts again here, at the library. With a book open then, it goes back
+// into the book, and the library is not loaded (see start() at the end).
+const resuming = resumeOnStart();
+if (resuming) location.replace(resuming);
 
 registerServiceWorker();
 applyTheme(loadSettings());
@@ -2139,9 +2145,9 @@ els.tabs.addEventListener('click', (e) => {
 });
 window.addEventListener('popstate', () => { openedHere = false; render(); restoreScroll(0); });
 // Leaving the library, for a book or anything else, keeps its place; coming back to it from the back-forward
-// cache puts it there again.
+// cache puts it there again. This module does not run again then, so the book left is forgotten here.
 window.addEventListener('pagehide', saveScroll);
-window.addEventListener('pageshow', (e) => { if (e.persisted) restoreScroll(); });
+window.addEventListener('pageshow', (e) => { if (e.persisted) { forgetOpenBook(); restoreScroll(); } });
 els.search.addEventListener('input', render);
 els.filter.addEventListener('change', () => { savePrefs(); render(); });
 els.sort.addEventListener('change', () => { savePrefs(); render(); });
@@ -2166,8 +2172,8 @@ els.selectBar.addEventListener('click', (e) => {
   else if (act === 'done') stopSelecting();
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && selecting && !els.dialogRoot.childElementCount) stopSelecting(); });
-document.getElementById('btn-logout').addEventListener('click', async () => { await api('/api/auth/logout', { method: 'POST' }); localStorage.removeItem(SAVED); location.href = '/login'; });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') (offline ? start : load)(); });
+document.getElementById('btn-logout').addEventListener('click', async () => { await api('/api/auth/logout', { method: 'POST' }); localStorage.removeItem(SAVED); forgetOpenBook(); location.href = '/login'; });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !resuming) (offline ? start : load)(); });
 window.addEventListener('online', () => { if (offline) start(); });
 
 function start() {
@@ -2178,4 +2184,5 @@ function start() {
     return load();
   }).catch((err) => { if (!(err instanceof ApiError)) return showOffline(); });
 }
-start();
+// On the way back into a book (see the top) the library is not loaded.
+if (!resuming) start();
