@@ -4,6 +4,8 @@ import zlib from 'node:zlib';
 const KIND_GRAY_1BPP = 1;
 const KIND_RGB = 2;
 const KIND_RGBA = 3;
+// Not a pdf.js kind: one byte of grey a pixel, as the pictures of scanned pages are made when they hold no colour.
+export const KIND_GRAY_8BPP = 8;
 
 function chunk(type, data) {
   const len = Buffer.alloc(4);
@@ -19,6 +21,7 @@ function toPixels(img) {
   const { width, height, kind, data } = img;
   if (kind === KIND_RGB) return { width, height, channels: 3, pixels: Buffer.from(data.buffer, data.byteOffset, data.length) };
   if (kind === KIND_RGBA) return { width, height, channels: 4, pixels: Buffer.from(data.buffer, data.byteOffset, data.length) };
+  if (kind === KIND_GRAY_8BPP) return { width, height, channels: 1, pixels: Buffer.from(data.buffer, data.byteOffset, data.length) };
   if (kind === KIND_GRAY_1BPP) {
     const rowBytes = (width + 7) >> 3;
     const out = Buffer.alloc(width * height);

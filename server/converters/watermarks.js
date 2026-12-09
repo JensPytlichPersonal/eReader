@@ -38,9 +38,24 @@ const CREDIT_WORD = '(?:scanned|proofed|proof-?read|(?:re-?)?formatted|converted
 const CREDIT_START_RE = new RegExp(`^[\\p{P}\\p{S}\\s]*${CREDIT_WORD}(?:\\s*(?:,|&|\\+|/|\\band\\b)\\s*(?:and\\s+)?${CREDIT_WORD})*\\s+by\\b`, 'iu');
 // Download sites that sign the books they hand out.
 const CREDIT_SITE_RE = /demonoid|\bz-lib(?:rary)?\b|\blibgen\b|\blibrary genesis\b/i;
+// The page the Internet Archive puts in front of the books it scanned: "Digitized by the Internet Archive", the year
+// on a line of its own ("in 2010"), at times "with funding from" a sponsor, and the book's address there. OCR misreads
+// the end of that address now and then ("returntogoneawayOOenri"), so only "archive.org/details/" must be right.
+const ARCHIVE_URL = '(?:https?:\\/\\/)?(?:www\\.)?archive\\.org\\/details\\/\\S*';
+const ARCHIVE_RE = new RegExp(`^digitized by the internet archive(?: in (?:19|20)\\d\\d)?(?: with funding from .*| ${ARCHIVE_URL})?$`, 'i');
+const ARCHIVE_YEAR_RE = new RegExp(`^in (?:19|20)\\d\\d(?: with funding from .*| ${ARCHIVE_URL})?$`, 'i');
+const ARCHIVE_FUNDING_RE = /^with funding from\b/i;
+const ARCHIVE_URL_RE = new RegExp(`^${ARCHIVE_URL}$`, 'i');
 
-/** True for a paragraph that is only a credit line of a scanner or a download site (it must also be near the start). */
-export function isCreditLine(text) {
+/**
+ * True for a paragraph that is only a credit line of a scanner or a download site (it must also be near the start).
+ * `before` is the paragraph before it: a year on its own is the Internet Archive's only right after its line.
+ */
+export function isCreditLine(text, before = '') {
   const t = text.replace(/\s+/g, ' ').trim();
-  return t.length > 0 && t.length < CREDIT_MAX && (CREDIT_START_RE.test(t) || CREDIT_SITE_RE.test(t));
+  if (!t || t.length >= CREDIT_MAX) return false;
+  if (CREDIT_START_RE.test(t) || CREDIT_SITE_RE.test(t) || ARCHIVE_RE.test(t) || ARCHIVE_URL_RE.test(t.replace(/\s/g, ''))) return true;
+  const b = before.replace(/\s+/g, ' ').trim();
+  if (ARCHIVE_RE.test(b)) return ARCHIVE_YEAR_RE.test(t) || ARCHIVE_FUNDING_RE.test(t);
+  return ARCHIVE_YEAR_RE.test(b) && ARCHIVE_FUNDING_RE.test(t);
 }

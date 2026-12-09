@@ -14,11 +14,13 @@ import { textToHtml } from '../server/converters/text.js';
 import { convertMarkdown } from '../server/converters/markdown.js';
 import { convertEpub } from '../server/converters/epub.js';
 import { convertMobi } from '../server/converters/mobi.js';
-import { convertPdf, pageItemsToBlocks, pageLines, linesToBlocks, lineKey, edgeBand, blocksToHtml, joinHyphenated, mergePages, readOperators, numberedRunningLines, numberVariants, isOcrNoise } from '../server/converters/pdf.js';
+import { convertPdf, pageItemsToBlocks, pageLines, linesToBlocks, lineKey, edgeBand, blocksToHtml, joinHyphenated, mergePages, readOperators, numberedRunningLines, numberVariants, isOcrNoise, readPdfMetadata } from '../server/converters/pdf.js';
 const pdfInternals = { pageLines, linesToBlocks, lineKey, edgeBand, blocksToHtml, joinHyphenated, mergePages };
 import { convert, detectFormat } from '../server/converters/index.js';
 import { writeBundle, sniffImage, imageExt } from '../server/converters/bundle.js';
 import { makePdf, makeScannedPdf, ocrLine } from './helpers/make-pdf.mjs';
+import { composePage, isBlankPicture, greyPicture } from '../server/converters/page-picture.js';
+import { encodePng, KIND_GRAY_8BPP } from '../server/converters/png.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ereader-conv-'));
 const sectionHtml = (dir, i) => fs.readFileSync(path.join(dir, 'sections', `${i}.html`), 'utf8');
@@ -390,6 +392,201 @@ test('pdf: a scanned book is read from its OCR text, by chapters and paragraphs,
   assert.equal(m.scanned, true);
 });
 
+// A scanned book with a printed contents page: its front matter, then four chapters whose titles the OCR engine sized
+// unevenly, two of them no bigger than a small heading. Printed page 1 is the PDF's page 5.
+function scannedBookWithContents(list) {
+  const W = 320;
+  const centred = (text, y, size) => ocrLine(text, W / 2 - (text.length * 0.56 + 0.3) * size / 2, y, size);
+  const words = ['on', 'and on', 'again', 'still'];
+  const story = (y, n, what) => Array.from({ length: n }, (_, i) => ocrLine(i === n - 1 ? `the ${what} ended there for the day.`
+    : `and so the ${what} went on and on, line after line of it, ${words[i % 4]}`, i === 0 ? 40 : 30, y - i * 13, 9)).flat();
+  const entry = (text, n, y) => [...ocrLine(text, 40, y, 10), ...ocrLine(String(n), 270, y, 10)];
+  const pages = [
+    [...centred('THE MILLER', 330, 40), ...centred('Anna Berg', 260, 11)], // the title page, in display lettering
+    [...centred('Digitized by the Internet Archive', 300, 9), ...centred('in 2010', 285, 10), ...ocrLine('http://www.archive.org/details/themillerOOberg', 30, 30, 9)],
+    [], // blank
+    [...centred('CONTENTS', 440, 14), ...list.flatMap(([text, n], i) => entry(text, n, 400 - i * 30))],
+    [...centred('The Mill', 420, 11), ...story(380, 20, 'mill')],
+    story(460, 30, 'wheel'),
+    story(460, 30, 'grain'),
+    [...centred('The River', 420, 12), ...story(380, 20, 'river')],
+    story(460, 30, 'water'),
+    [...centred('The Storm', 420, 20), ...story(380, 20, 'storm')],
+    [], // a drawing
+    [...centred('The Flood', 420, 11), ...story(380, 20, 'flood')],
+  ];
+  return makeScannedPdf(pages, { width: W, height: 500, drawn: [1, 11] });
+}
+
+test('pdf: a printed contents page gives a scan its chapters, and its lines lead to them', async () => {
+  const book = await convertPdf(scannedBookWithContents([['1. THE MILL', 1], ['2. THE RIVER', 4], ['3. THE STORM', 6], ['4. THE FLOOD', 8]]));
+  const html = book.sections.map((s) => serialize(s.nodes)).join('\n');
+  // Each chapter starts a section with its title, whatever size the OCR engine gave it, and the contents lists them.
+  assert.deepEqual(book.sections.map((s) => [s.pageStart, s.pageEnd, s.title]), [
+    [1, 4, 'Pages 1-4'], [5, 7, 'The Mill'], [8, 9, 'The River'], [10, 11, 'The Storm'], [12, 12, 'The Flood'],
+  ]);
+  assert.deepEqual(book.toc.map((t) => [t.title, t.section, t.id]), [['The Mill', 1, 'pg5'], ['The River', 2, 'pg8'], ['The Storm', 3, 'pg10'], ['The Flood', 4, 'pg12']]);
+  for (const title of ['The Mill', 'The River', 'The Storm', 'The Flood']) assert.match(html, new RegExp(`<span class="pg" id="pg\\d+"></span>\n<h1[^>]*>${title}</h1>`));
+  // The contents lines are contents lines, not headings, each a link to its chapter's page.
+  assert.match(html, /<h2[^>]*>CONTENTS<\/h2>\n<p class="leader"><a href="#sec=1&amp;id=pg5" data-sec="1" data-id="pg5">1\. THE MILL 1<\/a><\/p>\n<p class="leader"><a href="#sec=2&amp;id=pg8" data-sec="2" data-id="pg8">2\. THE RIVER 4<\/a><\/p>/);
+  assert.equal((html.match(/<p class="leader"><a href="#sec=\d&amp;id=pg\d+"/g) || []).length, 4);
+  assert.doesNotMatch(html, /<h\d[^>]*>\d\. THE/);
+  // The front matter: the title page is its picture, none of its OCR text; the Internet Archive's credits go; the
+  // blank page shows nothing. A page of a drawing alone is its picture too. Every page keeps its marker.
+  assert.match(html, /^<span class="pg" id="pg1"><\/span>\n<figure><img alt="" data-src="images\/p1_page\.png" loading="lazy" \/><\/figure>/);
+  assert.doesNotMatch(html, /MILLER|Anna Berg|Digitized|in 2010|archive\.org|pdf-empty/);
+  assert.match(html, /<span class="pg" id="pg11"><\/span>\n<figure><img alt="" data-src="images\/p11_page\.png" loading="lazy" \/><\/figure>/);
+  assert.deepEqual([...book.images.keys()], ['images/p1_page.png', 'images/p11_page.png']);
+  assert.equal(sniffImage(book.images.get('images/p11_page.png')), 'png');
+  for (let p = 1; p <= 12; p++) assert.match(html, new RegExp(`<span class="pg" id="pg${p}"></span>`));
+  assert.equal(book.extra.textPages, 9);
+  const m = await writeBundle(path.join(tmp, 'scan-contents'), book);
+  assert.ok(fs.existsSync(path.join(tmp, 'scan-contents', 'images', 'p11_page.png')));
+  assert.equal(m.toc.length, 4);
+});
+
+test('pdf: a list whose titles are not at the pages it names is no contents, and changes nothing', async () => {
+  // As a list of plates: its titles stand nowhere at the top of a page.
+  const plates = await convertPdf(scannedBookWithContents([['MARY AT THE MILL', 2], ['THE OLD BOAT', 5], ['A DARK NIGHT', 7], ['HIGH WATER', 9]]));
+  // The right titles, but too few at the pages named: the numbers keep no set distance from the PDF's pages.
+  const shuffled = await convertPdf(scannedBookWithContents([['1. THE MILL', 1], ['2. THE RIVER', 2], ['3. THE STORM', 3], ['4. THE FLOOD', 4]]));
+  for (const book of [plates, shuffled]) {
+    const html = book.sections.map((s) => serialize(s.nodes)).join('\n');
+    assert.doesNotMatch(html, /class="leader"|data-sec/);
+    // Only the chapter whose title is big enough for a heading of its own starts a section.
+    assert.deepEqual(book.sections.map((s) => s.pageStart), [1, 10]);
+    assert.ok(!book.toc.some((t) => t.title === 'The Mill'));
+  }
+  assert.match(plates.sections.map((s) => serialize(s.nodes)).join('\n'), /<h2[^>]*>MARY AT THE MILL 2<\/h2>/);
+});
+
+test('pdf: a printed contents gives a PDF of text its chapters too, at titles no bigger than the text', async () => {
+  const text = (what) => ['before', 'always', 'once', 'again', 'twice', 'often'].map((w) => `The ${what} went on through the long day, as it had done ${w}.`);
+  const pages = [
+    [{ text: 'Contents', size: 24 }, '', '1. The Start ........ 1', '2. The Middle ........ 3', '3. The Turn ........ 4', '4. The End ........ 6'],
+    ['A note before the story begins.'],
+    ['The Start', '', ...text('road')],
+    text('rain'),
+    ['The Middle', '', ...text('river')],
+    ['The Turn', '', ...text('wind')],
+    [],
+    ['The End', '', ...text('night')],
+  ];
+  // With bookmarks, they make the contents and the sections; the contents lines still lead to their chapters.
+  const marked = await convertPdf(makePdf(pages, { outline: [{ title: 'Opening', page: 3 }, { title: 'Close', page: 8 }] }));
+  // A section without a chapter is named by the heading it opens with.
+  assert.deepEqual(marked.sections.map((s) => [s.pageStart, s.pageEnd, s.title]), [[1, 2, 'Contents'], [3, 7, 'Opening'], [8, 8, 'Close']]);
+  assert.deepEqual(marked.toc.map((t) => [t.title, t.section, t.id]), [['Opening', 1, 'pg3'], ['Close', 2, 'pg8']]);
+  const markedHtml = marked.sections.map((s) => serialize(s.nodes)).join('\n');
+  assert.match(markedHtml, /<p class="leader"><a href="#sec=1&amp;id=pg5" data-sec="1" data-id="pg5">2\. The Middle … 3<\/a><\/p>/);
+  assert.match(markedHtml, /<span class="pg" id="pg5"><\/span>\n<p>The Middle<\/p>/);
+
+  const book = await convertPdf(makePdf(pages));
+  assert.deepEqual(book.sections.map((s) => [s.pageStart, s.pageEnd, s.title]), [
+    [1, 2, 'Contents'], [3, 4, 'The Start'], [5, 5, 'The Middle'], [6, 7, 'The Turn'], [8, 8, 'The End'],
+  ]);
+  assert.deepEqual(book.toc.map((t) => [t.title, t.section, t.id]), [['The Start', 1, 'pg3'], ['The Middle', 2, 'pg5'], ['The Turn', 3, 'pg6'], ['The End', 4, 'pg8']]);
+  const html = book.sections.map((s) => serialize(s.nodes)).join('\n');
+  assert.match(html, /<h1[^>]*>Contents<\/h1>\n<p class="leader"><a href="#sec=1&amp;id=pg3" data-sec="1" data-id="pg3">1\. The Start … 1<\/a><\/p>/);
+  assert.match(html, /<span class="pg" id="pg6"><\/span>\n<h1[^>]*>The Turn<\/h1>\n<p>The wind went on/);
+});
+
+test('pdf: each conversion in a process decodes the same images, whatever came before', async () => {
+  // A PDF of text with a figure stored as JPEG 2000, and a scan whose pages 2 to 6 are images stored so, without text.
+  const figure = makePdf([['A page of text with a figure under it, as a book of text may have one.']], { jpx: [1] });
+  const lines = Array.from({ length: 12 }, (_, i) => ocrLine('and the story went on and on, line after line of it, still', 30, 460 - i * 13, 9)).flat();
+  const scan = makeScannedPdf([lines, [], [], [], [], [], ...Array(6).fill(lines)], { width: 320, height: 500, jpx: [2, 3, 4, 5, 6] });
+  const shown = async (pdf) => {
+    const book = await convertPdf(pdf);
+    return { images: [...book.images.keys()], html: book.sections.map((s) => serialize(s.nodes)).join('\n') };
+  };
+  const before = await shown(figure);
+  // The scan's pictures decode its images: those pages are blank paper, which shows nothing.
+  const first = await shown(scan);
+  assert.doesNotMatch(first.html, /pdf-empty/);
+  // The decoders are off again for the next book, which comes out as it did before.
+  assert.deepEqual(await shown(figure), before);
+  assert.deepEqual(await shown(scan), first);
+  // Reading a book's details meanwhile, as an upload may, does not switch the decoders off halfway.
+  let reading = true;
+  const reads = (async () => {
+    while (reading) {
+      await readPdfMetadata(figure);
+      await new Promise((resolve) => setImmediate(resolve)); // a read may take no turn of the event loop
+    }
+  })();
+  const third = await shown(scan);
+  reading = false;
+  await reads;
+  assert.deepEqual(third, first);
+});
+
+test('pdf: a run of pages without text shares one notice, and each page keeps its marker', async () => {
+  const book = await convertPdf(makePdf([['Text one.'], [], [], ['Text two.'], [], ['Text three.']]));
+  assert.equal(book.sections.map((s) => serialize(s.nodes)).join('\n'), [
+    '<span class="pg" id="pg1"></span>', '<p>Text one.</p>',
+    '<span class="pg" id="pg2"></span>', '<p><span class="pdf-empty">[Pages 2-3 have no text - use the page view]</span></p>',
+    '<span class="pg" id="pg3"></span>',
+    '<span class="pg" id="pg4"></span>', '<p>Text two.</p>',
+    '<span class="pg" id="pg5"></span>', '<p><span class="pdf-empty">[Page 5 has no extractable text - use the page view]</span></p>',
+    '<span class="pg" id="pg6"></span>', '<p>Text three.</p>',
+  ].join('\n'));
+  assert.equal(book.extra.textPages, 3);
+});
+
+test('pdf: a scan\'s title page keeps its text but for the display lettering when no picture of it can be made', async () => {
+  // The page's image is plain grey, so its picture would be blank.
+  const W = 320;
+  const centred = (text, y, size) => ocrLine(text, W / 2 - (text.length * 0.56 + 0.3) * size / 2, y, size);
+  const story = Array.from({ length: 12 }, (_, i) => ocrLine('and the story went on and on, line after line of it, still', 30, 460 - i * 13, 9)).flat();
+  const book = await convertPdf(makeScannedPdf([
+    [...centred('THE MILLER', 330, 40), ...centred('Anna Berg', 260, 11)],
+    [...centred('CHAPTER I', 470, 18), ...story],
+  ], { width: W, height: 500 }));
+  const html = book.sections.map((s) => serialize(s.nodes)).join('\n');
+  assert.doesNotMatch(html, /MILLER|<figure>/);
+  assert.match(html, /^<span class="pg" id="pg1"><\/span>\n<p>Anna Berg<\/p>/);
+});
+
+test('pictures of scanned pages: layers laid over one another, scaled down, and blank pages told apart', () => {
+  // A 2 by 2 colour background, and over it a layer of 4 by 4 with alpha: black at the top left, clear at the top
+  // right, half black and half clear at the bottom left, white at the bottom right.
+  const background = { width: 2, height: 2, kind: 2, data: Uint8Array.from([200, 0, 0, 0, 200, 0, 0, 0, 200, 100, 100, 100]) };
+  const ink = new Uint8Array(64);
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 4; x++) {
+      const i = (y * 4 + x) * 4;
+      const [v, a] = y < 2 ? (x < 2 ? [0, 255] : [0, 0]) : x < 2 ? [0, y === 2 ? 255 : 0] : [255, 255];
+      ink.set([v, v, v, a], i);
+    }
+  }
+  const layers = [{ img: background, x: 0, top: 0, w: 20, h: 20 }, { img: { width: 4, height: 4, kind: 3, data: ink }, x: 0, top: 0, w: 20, h: 20 }];
+  const pic = composePage(layers, { width: 20, height: 20 }, 2);
+  assert.deepEqual([pic.width, pic.height, pic.kind], [2, 2, 2]);
+  assert.deepEqual([...pic.data], [0, 0, 0, 0, 200, 0, 0, 0, 100, 255, 255, 255]);
+  // As wide as the sharpest layer has pixels, at most; each output pixel the average of what lies under it.
+  assert.deepEqual([composePage(layers, { width: 20, height: 20 }).width, composePage(layers, { width: 20, height: 40 }).height], [4, 8]);
+  assert.deepEqual([...composePage(layers, { width: 20, height: 20 }, 1).data], [92, 92, 92]);
+  // A one-bit layer is opaque: white where its bit is set.
+  assert.deepEqual([...composePage([{ img: { width: 8, height: 1, kind: 1, data: Uint8Array.from([0b11110000]) }, x: 0, top: 0, w: 8, h: 1 }], { width: 8, height: 1 }, 2).data], [255, 255, 255, 0, 0, 0]);
+
+  const page = (w, h, at) => {
+    const data = new Uint8Array(w * h * 3).fill(230);
+    for (let i = 0; i < w * h; i++) if (at(i % w, Math.floor(i / w))) data.fill(30, i * 3, i * 3 + 3);
+    return { width: w, height: h, kind: 2, data };
+  };
+  assert.equal(isBlankPicture(page(100, 100, () => false)), true);
+  assert.equal(isBlankPicture(page(100, 100, (x, y) => x < 3 && y < 3)), true); // a speck, or a name in pen
+  assert.equal(isBlankPicture(page(100, 100, (x) => x % 10 === 0)), false); // a drawing
+  assert.equal(isBlankPicture(page(100, 100, (x, y) => !(x < 40 && y < 10))), false); // a dark cover with light lettering
+  // Grey when the colours are no more than the tint of old paper; a coloured picture stays as it is.
+  const tinted = { width: 2, height: 1, kind: 2, data: Uint8Array.from([235, 225, 200, 40, 35, 30]) };
+  assert.deepEqual(greyPicture(tinted), { width: 2, height: 1, kind: KIND_GRAY_8BPP, data: Uint8Array.from([225, 36]) });
+  assert.equal(greyPicture({ width: 2, height: 1, kind: 2, data: Uint8Array.from([235, 225, 200, 200, 30, 30]) }), null);
+  const png = encodePng(greyPicture(tinted));
+  assert.equal(png[25], 0); // a PNG of grey only
+});
+
 test('pdf: a page is a scan when images cover it, and its text is OCR when invisible or under the scan', async () => {
   const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const vp = { width: 300, height: 480, transform: [1, 0, 0, -1, 0, 480] };
@@ -404,7 +601,12 @@ test('pdf: a page is a scan when images cover it, and its text is OCR when invis
   assert.deepEqual(facts(...[0, 1, 2, 3].flatMap((i) => image(`strip${i}`, [300, 0, 0, 120, 0, i * 120])), ['setTextRenderingMode', [3]], ...text), { scan: true, ocr: true });
   const figure = readOperators(ops(...text, ...image('fig', [100, 0, 0, 80, 50, 200])), OPS, vp);
   assert.deepEqual([figure.scan, figure.ocr], [false, false]);
-  assert.deepEqual(figure.images.map((i) => [i.id, i.x, i.top, i.w, i.h]), [['fig', 50, 200, 100, 80]]);
+  assert.deepEqual(figure.images.map((i) => [i.id, i.x, i.top, i.w, i.h, i.upright]), [['fig', 50, 200, 100, 80, true]]);
+  // A picture of the page is made only of images standing upright, and without stencil masks.
+  const turned = readOperators(ops(...image('a', [0, 480, -300, 0, 300, 0]), ...image('b', [300, 0, 0, -480, 0, 480])), OPS, vp);
+  assert.deepEqual(turned.images.map((i) => i.upright), [false, false]);
+  const masked = readOperators(ops(...scan, ['save'], ['transform', [300, 0, 0, 480, 0, 0]], ['paintImageMaskXObject', [{}]], ['restore']), OPS, vp);
+  assert.deepEqual([masked.images.length, masked.masks, figure.masks], [1, 1, 0]);
 });
 
 test('pdf: OCR words make lines by their boxes, with quote marks and split running heads put back together', () => {
@@ -453,6 +655,10 @@ test('credit lines of scanners and download sites go at the start of a book, and
   const kept = ['Translated by A. Person', 'Edited by B. Person', 'Illustrated by C. Person', `Scanned by the harbour lights, ${'the boats came home one by one, '.repeat(6)}and slept.`];
   for (const line of kept) assert.equal(html(`<p>${line}</p>`), `<p>${line}</p>`, line);
   assert.equal(html('<p id="k">Scanned by Nobody</p>'), '<p id="k">Scanned by Nobody</p>');
+  // The Internet Archive's page: its line, the year under it, and the book's address there, misread or not.
+  assert.equal(html('<p>Digitized by the Internet Archive</p><h2>in 2010</h2><p>http://www.archive.org/details/returntogoneawayOOenri</p><p>Text.</p>'), '<p>Text.</p>');
+  assert.equal(html('<p>Digitized by the Internet Archive in 2011 with funding from Kahle/Austin Foundation</p><p>Text.</p>'), '<p>Text.</p>');
+  assert.equal(html('<p>They came home</p><p>in 2010</p><p>See archive.org/details/x for more.</p>'), '<p>They came home</p><p>in 2010</p><p>See archive.org/details/x for more.</p>');
 
   // A text file: gone at the start, kept further in.
   const story = ['Scanned and proofed by Nobody', 'Translated by A. Person', 'CHAPTER ONE', ...Array.from({ length: 25 }, (_, i) => `Paragraph ${i + 1} of the story.`), 'Formatted by the narrator, who liked tidy pages.'];

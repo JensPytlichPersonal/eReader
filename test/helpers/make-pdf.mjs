@@ -1,13 +1,29 @@
-// Builds a small text-only PDF for tests, optionally with a document title/author and an XMP metadata packet. A
-// line is its text, in 12 point, or { text, size } for another size, as a heading.
-export function makePdf(pages, { title, author, xmp } = {}) {
+// A JPEG 2000 codestream of an 8 by 8 image in even grey (128), set down by hand: one tile, no wavelet levels and
+// one empty packet, as each of its coefficients is 0. pdf.js decodes it only with its JPEG 2000 decoder loaded.
+const JPX_GREY = Buffer.from([
+  'ff4f', // start of the codestream
+  'ff51 0029 0000 00000008 00000008 00000000 00000000 00000008 00000008 00000000 00000000 0001 07 01 01', // 8 by 8, one 8-bit component
+  'ff52 000c 00 00 0001 00 00 04 04 00 01', // one layer, no wavelet levels, blocks of 64, reversible
+  'ff5c 0004 40 40', // not quantised
+  'ff90 000a 0000 0000000f 00 01', // the one tile, 15 bytes
+  'ff93 00', // its data: an empty packet
+  'ffd9', // end of the codestream
+].join('').replace(/\s/g, ''), 'hex');
+const jpxImage = () => `<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /Filter /JPXDecode /Length ${JPX_GREY.length} >>\nstream\n${JPX_GREY.toString('latin1')}\nendstream`;
+
+// Builds a small text-only PDF for tests, optionally with a document title/author, an XMP metadata packet and an
+// outline (bookmarks, each { title, page } with the page numbered from 1). A line is its text, in 12 point, or
+// { text, size } for another size, as a heading. The pages `jpx` (numbered from 1) have a figure under their text,
+// stored as JPEG 2000.
+export function makePdf(pages, { title, author, xmp, outline, jpx = [] } = {}) {
   const objs = [];
   const add = (s) => { objs.push(s); return objs.length; };
   const fontId = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  const figureId = jpx.length ? add(jpxImage()) : null;
   const pageIds = [];
   const contentIds = [];
-  for (const lines of pages) {
-    let stream = 'BT /F1 12 Tf 72 720 Td 14 TL\n';
+  for (const [i, lines] of pages.entries()) {
+    let stream = `${jpx.includes(i + 1) ? 'q 200 0 0 200 72 300 cm /Im1 Do Q\n' : ''}BT /F1 12 Tf 72 720 Td 14 TL\n`;
     for (const l of lines) {
       const { text, size = 12 } = typeof l === 'string' ? { text: l } : l;
       const line = `(${text.replace(/[()\\]/g, '\\$&')}) Tj T*`;
@@ -20,13 +36,25 @@ export function makePdf(pages, { title, author, xmp } = {}) {
   }
   const pagesId = objs.length + 1;
   pageIds.forEach((pid, i) => {
-    objs[pid - 1] = `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 612 792] /Contents ${contentIds[i]} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> >> >>`;
+    const figure = jpx.includes(i + 1) ? ` /XObject << /Im1 ${figureId} 0 R >>` : '';
+    objs[pid - 1] = `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 612 792] /Contents ${contentIds[i]} 0 R /Resources << /Font << /F1 ${fontId} 0 R >>${figure} >> >>`;
   });
   add(`<< /Type /Pages /Kids [${pageIds.map((p) => p + ' 0 R').join(' ')}] /Count ${pageIds.length} >>`);
   const str = (v) => `(${v.replace(/[()\\]/g, '\\$&')})`;
   const infoId = title || author ? add(`<< ${title ? `/Title ${str(title)}` : ''} ${author ? `/Author ${str(author)}` : ''} >>`) : null;
   const xmpId = xmp ? add(`<< /Type /Metadata /Subtype /XML /Length ${Buffer.byteLength(xmp, 'latin1')} >>\nstream\n${xmp}\nendstream`) : null;
-  const catalogId = add(`<< /Type /Catalog /Pages ${pagesId} 0 R${xmpId ? ` /Metadata ${xmpId} 0 R` : ''} >>`);
+  let outlineId = null;
+  if (outline?.length) {
+    outlineId = objs.length + 1;
+    const first = outlineId + 1;
+    const last = outlineId + outline.length;
+    add(`<< /Type /Outlines /First ${first} 0 R /Last ${last} 0 R /Count ${outline.length} >>`);
+    outline.forEach((o, i) => {
+      const id = first + i;
+      add(`<< /Title ${str(o.title)} /Parent ${outlineId} 0 R${i ? ` /Prev ${id - 1} 0 R` : ''}${id < last ? ` /Next ${id + 1} 0 R` : ''} /Dest [${pageIds[o.page - 1]} 0 R /Fit] >>`);
+    });
+  }
+  const catalogId = add(`<< /Type /Catalog /Pages ${pagesId} 0 R${xmpId ? ` /Metadata ${xmpId} 0 R` : ''}${outlineId ? ` /Outlines ${outlineId} 0 R` : ''} >>`);
   let out = '%PDF-1.4\n';
   const offsets = [];
   objs.forEach((o, i) => { offsets.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
@@ -40,13 +68,19 @@ export function makePdf(pages, { title, author, xmp } = {}) {
 /**
  * Builds a PDF laid out like a scanned book: each page a page-sized image (one grey pixel, stretched) with the OCR
  * engine's text over it, drawn invisibly one word at a time, in Courier stretched to fill the word's box. Words are
- * { text, x, y, size, width } in PDF space; use ocrLine() to set a line the way OCR layers do.
+ * { text, x, y, size, width } in PDF space; use ocrLine() to set a line the way OCR layers do. The pages `drawn`
+ * (numbered from 1) have a drawing for their image instead: a dark cross on light paper, 8 by 8 pixels. The pages
+ * `jpx` have their image stored as JPEG 2000, as scans often are, in even grey.
  */
-export function makeScannedPdf(pages, { width = 300, height = 480 } = {}) {
+export function makeScannedPdf(pages, { width = 300, height = 480, drawn = [], jpx = [] } = {}) {
   const objs = [];
   const add = (s) => { objs.push(s); return objs.length; };
   const fontId = add('<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>');
   const imageId = add('<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\xf0\nendstream');
+  const cross = Buffer.alloc(64, 0xf0);
+  for (let i = 0; i < 8; i++) { cross[i * 8 + i] = 0x20; cross[i * 8 + 7 - i] = 0x20; }
+  const drawingId = add(`<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 64 >>\nstream\n${cross.toString('latin1')}\nendstream`);
+  const jpxId = add(jpxImage());
   const str = (v) => `(${v.replace(/[()\\]/g, '\\$&')})`;
   const pageIds = [];
   const contentIds = [];
@@ -63,7 +97,8 @@ export function makeScannedPdf(pages, { width = 300, height = 480 } = {}) {
   }
   const pagesId = objs.length + 1;
   pageIds.forEach((pid, i) => {
-    objs[pid - 1] = `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${width} ${height}] /Contents ${contentIds[i]} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> /XObject << /Im1 ${imageId} 0 R >> >> >>`;
+    const image = drawn.includes(i + 1) ? drawingId : jpx.includes(i + 1) ? jpxId : imageId;
+    objs[pid - 1] = `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${width} ${height}] /Contents ${contentIds[i]} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> /XObject << /Im1 ${image} 0 R >> >> >>`;
   });
   add(`<< /Type /Pages /Kids [${pageIds.map((p) => p + ' 0 R').join(' ')}] /Count ${pageIds.length} >>`);
   const catalogId = add(`<< /Type /Catalog /Pages ${pagesId} 0 R >>`);

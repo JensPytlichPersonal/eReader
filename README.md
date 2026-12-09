@@ -313,7 +313,7 @@ whether to leave them.
 | --- | --- |
 | EPUB 2 and 3 | Chapters, images, table of contents (nav or NCX), footnote links. Publisher CSS is reduced to a few typographic hints so every book follows your settings. |
 | MOBI, PRC, AZW, AZW3/KF8 | PalmDOC and HUFF/CDIC compression, images, table of contents from the NCX index, hybrid MOBI7+KF8 files. DRM-protected files are rejected. |
-| PDF | Text is extracted per page and merged into normal-sized sections, so wide screens fill both columns. Running headers and footers repeated across pages or carrying the page number, page numbers and line-break hyphenation are removed; bulleted lists, italic/bold runs and embedded images are kept, and footnotes are collected at the end of each section with links from the markers and back. Each top-level heading starts a new section, and so does a chapter's title, such as "Chapter Eleven", also partway down a page, where the page is split. Invisible page markers tie the reflowed text to the *Original pages* view, so both views share the same position, and each PDF opens in the view last used for it on the device. In the dark theme the page view inverts the page, scans included, but leaves photographs and colour plates as printed. See below for scanned books. |
+| PDF | Text is extracted per page and merged into normal-sized sections, so wide screens fill both columns. Running headers and footers repeated across pages or carrying the page number, page numbers and line-break hyphenation are removed; bulleted lists, italic/bold runs and embedded images are kept, and footnotes are collected at the end of each section with links from the markers and back. Each top-level heading starts a new section, and so does a chapter's title, such as "Chapter Eleven", also partway down a page, where the page is split. A printed contents page gives the chapters too, when the titles it lists stand at the top of the pages it names: printed page numbers may differ from the PDF's by a set number of pages, and a title by a few misread letters. Each of those pages starts a section named by its title, with the title as its heading, and the book's contents lists them, unless the PDF has bookmarks, which then make the contents. The lines of the contents page show as plain contents lines, each a link to its chapter. A page without text shows a note to use the page view, one note for a run of such pages. Invisible page markers tie the reflowed text to the *Original pages* view, so both views share the same position, and each PDF opens in the view last used for it on the device. In the dark theme the page view inverts the page, scans included, but leaves photographs and colour plates as printed. See below for scanned books. |
 | Markdown | CommonMark + GitHub tables, YAML front matter for title/author, headings become the table of contents. A break of asterisks (`* * *` or `***`) is a scene break; one of dashes or underscores (`---`) stays a plain rule. |
 | Text | Paragraph and heading detection, including hard-wrapped Gutenberg-style text; UTF-8, UTF-16 and Latin-1. |
 
@@ -330,14 +330,25 @@ lines, keeps quote marks with their words, and drops what the engine read into p
 even when the engine misread their page number. Mistakes in the words themselves stay as the engine made them until an
 admin fixes them (see [Fixing the text](#fixing-the-text)).
 
+The OCR text of a scan's cover and title pages is mostly wrong, as their lettering is large or drawn, so the *Text*
+view shows pictures of those pages instead: the pages before the first chapter with lettering over two and a half
+times the size of the text, and little text besides. Where no picture can be made, only that lettering goes. A page that holds a picture and no text,
+such as an illustration, shows as its picture too. A picture that shares its page with text shows only in the page
+view. The pictures are at most 800 pixels wide, in shades of grey unless the page has colour. Blank pages show
+nothing, and a run of pages left without text or picture shares one note to use the page view. Every page keeps its
+marker, so both views still share the same position. Pictures are made only for a book with text on most of its pages:
+the page view already shows a scan without OCR text.
+
 Books from OceanofPDF have an "OceanofPDF.com" link stamped into every chapter (or onto the pages
 of a PDF) and the site's name at the start of the file name. Conversion removes the stamp in every
 format and keeps the site's name out of titles taken from the file name. Scanners and download sites
 also put a credit line at the start of a book, such as "Formatted by ... Exclusively for Demonoid.com"
 or "Scanned & proofed by ...". Such a line goes too when it is a whole paragraph of under 200 characters
 among the first 20 of the book, and starts with Scanned, Proofed, Proofread, Formatted, Converted or
-Uploaded "by", or names Demonoid, Z-Library or Library Genesis. Lines such as "Translated by" or "Edited
-by" stay, as does anything further in. The uploaded original is kept as it is, so a PDF's *Original
+Uploaded "by", or names Demonoid, Z-Library or Library Genesis. So do the lines the Internet Archive puts
+in front of the books it scanned: "Digitized by the Internet Archive", the year on the line after it, and
+the book's address at archive.org/details/, however the OCR engine read the rest of it. Lines such as
+"Translated by" or "Edited by" stay, as does anything further in. The uploaded original is kept as it is, so a PDF's *Original
 pages* view still shows the stamp.
 
 Converted books are stored as HTML sections under `data/books/<id>/`, one for each chapter. The reader
