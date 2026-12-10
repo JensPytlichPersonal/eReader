@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { normalizeDocument, isSceneBreak, SCENE_BREAK, chooseCuts } from './html.js';
 import { assembleSections, SECTION_BUDGET, isChapterTitle, isChapterLine, chooseTitles } from './bundle.js';
 import { encodePng } from './png.js';
-import { composePage, isBlankPicture, greyPicture } from './page-picture.js';
+import { composePage, isBlankPicture, greyPicture, isColourPicture } from './page-picture.js';
 import { isWatermark } from './watermarks.js';
 import { seriesFromXmp } from './series.js';
 
@@ -316,6 +316,9 @@ export function edgeBand(line) {
 }
 
 const MARKER_ONLY_RE = /^(\d{1,3}|[*†‡§])$/; // a note number on a line of its own (the note text wrapped below it)
+// OCR text this much smaller than the body is what the engine read into a barcode, a stamp or a speck. Measured on two
+// scans: the smallest real print, on a copyright page, came to half the body size, and all below 0.4 was such junk.
+const OCR_SPECK = 0.4;
 
 /** The body size linesToBlocks measures a page's lines against: the document's when given, else the page's own. */
 function bodySizeOf(lines, ctx) {
@@ -325,7 +328,7 @@ function bodySizeOf(lines, ctx) {
 
 /**
  * The lines of a page that are its text, with its pictures: without watermarks, running heads and feet, page numbers
- * and, on a scan, what the OCR engine read into specks. `ctx` as for linesToBlocks.
+ * and, on a scan, what the OCR engine read into specks and barcodes. `ctx` as for linesToBlocks.
  */
 function keepLines(lines, ctx = {}) {
   const bodySize = bodySizeOf(lines, ctx);
@@ -342,7 +345,7 @@ function keepLines(lines, ctx = {}) {
   return lines.filter((l, i) => {
     if (l.image) return true;
     if (isWatermark(l.text)) return false;
-    if (ocr && isOcrNoise(l.text)) return false;
+    if (ocr && (isOcrNoise(l.text) || l.size < bodySize * OCR_SPECK)) return false;
     const band = edgeBand(l);
     if (!band) return !isRunning(l);
     if (isMarkerLine(l, i)) return true;
@@ -1077,9 +1080,9 @@ function inTurn(fn) {
  * Pictures of the scanned pages `wanted`, from a second copy of the document that decodes their images, added to
  * `images` as PNG (see composePage). Returns, by page number, the picture's name in `images`, or '' for a blank
  * page. A page that cannot be drawn here is left out: one with a stencil mask or an image turned on the page, or one
- * whose images do not decode.
+ * whose images do not decode. So is one of the pages `covers` whose picture is not in colour as a cover's is.
  */
-async function scanPictures(buffer, wanted, images) {
+async function scanPictures(buffer, wanted, images, covers = new Set()) {
   const out = new Map();
   if (!wanted.length) return out;
   return inTurn(async () => {
@@ -1100,6 +1103,7 @@ async function scanPictures(buffer, wanted, images) {
           for (const im of found.images) layers.push({ ...im, img: await imageData(page, im.id) });
           if (!layers.every(({ img }) => img?.data && img.width && img.height)) continue;
           const pic = composePage(layers, viewport);
+          if (covers.has(p) && !isColourPicture(pic)) continue;
           if (isBlankPicture(pic)) { out.set(p, ''); continue; }
           const name = `images/p${p}_page.png`;
           images.set(name, encodePng(greyPicture(pic) || pic));
@@ -1245,18 +1249,26 @@ export async function convertPdf(buffer) {
   // most pages has them made: a scan without OCR text would be all pictures, which the page view shows already.
   const display = ocrBodySize * 2.5;
   const bodyLines = (page) => page.kept.filter((l) => !l.image && l.text.length >= 30).length;
-  const opensChapter = (page, i) => {
-    const first = pageBlocks[i].blocks.find((b) => b.type !== 'img');
-    return chapterPages.has(page.p) || (first?.type === 'h' && (first.level === 1 || isChapterTitle(first.text))) || (first?.type === 'p' && isChapterLine(first.text));
+  const firstBlock = (i) => pageBlocks[i].blocks.find((b) => b.type !== 'img');
+  const namesChapter = (page, i) => {
+    const first = firstBlock(i);
+    return chapterPages.has(page.p) || (first?.type === 'h' && isChapterTitle(first.text)) || (first?.type === 'p' && isChapterLine(first.text));
   };
+  const opensChapter = (page, i) => namesChapter(page, i) || (firstBlock(i)?.type === 'h' && firstBlock(i).level === 1);
   const firstChapter = contents.chapters[0]?.p ?? pages.find((page, i) => bodyLines(page) >= 4 && opensChapter(page, i))?.p
     ?? pages.find((page) => bodyLines(page) >= 4)?.p ?? Infinity;
-  const titlePage = (page) => page.ocr && page.scanned && page.p < firstChapter && bodyLines(page) < 4
-    && page.kept.some((l) => !l.image && l.size > display) && !page.kept.some((l) => contents.lines.has(l));
+  const lettered = (page) => page.ocr && page.scanned && page.kept.some((l) => !l.image && l.size > display);
+  const titlePage = (page) => lettered(page) && page.p < firstChapter && bodyLines(page) < 4 && !page.kept.some((l) => contents.lines.has(l));
+  // The back cover is shown as its picture too, as the OCR text of a blurb set over a picture is mostly wrong: one of
+  // the last two pages, after the first chapter and opening none, with display lettering and, unlike a last page of
+  // the story set in large type, a picture in colour (see isColourPicture). One whose picture is grey keeps its text.
+  const lastPages = new Set(pages.slice(-2).map((page) => page.p));
+  const backCover = (page, i) => lettered(page) && lastPages.has(page.p) && page.p > firstChapter && !namesChapter(page, i);
   const hasText = (i) => pageBlocks[i].blocks.some((b) => b.type !== 'img');
+  const covers = new Set(pages.filter(backCover).map((page) => page.p));
   const pictured = pages.filter((page, i) => hasText(i)).length * 2 >= pageCount
-    ? pages.filter((page, i) => page.scanned && (titlePage(page) || !hasText(i))) : [];
-  const pictures = await scanPictures(buffer, pictured.map((page) => page.p), images);
+    ? pages.filter((page, i) => page.scanned && (titlePage(page) || covers.has(page.p) || !hasText(i))) : [];
+  const pictures = await scanPictures(buffer, pictured.map((page) => page.p), images, covers);
   const blank = new Set();
   pages.forEach((page, i) => {
     const name = pictures.get(page.p);

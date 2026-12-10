@@ -326,14 +326,19 @@ view, which draws the JBIG2, CCITT fax and JPEG 2000 images scans are usually st
 text an OCR engine read from the pages, invisible under the images, and that text is what the *Text* view reflows. OCR
 places each word by the box around it, so on a scan the converter groups words into lines by how their boxes overlap,
 tells headings by their size together with their centring or the space around them, starts paragraphs at indented
-lines, keeps quote marks with their words, and drops what the engine read into pictures and specks. Running heads go
-even when the engine misread their page number. Mistakes in the words themselves stay as the engine made them until an
+lines, keeps quote marks with their words, and drops what the engine read into pictures and specks. Text less than
+0.4 times the size of the book's text goes too: it is what the engine read into a barcode or a library stamp, as the
+smallest real print, on a copyright page, is about half the size of the text. Running heads go even when the engine
+misread their page number. Mistakes in the words themselves stay as the engine made them until an
 admin fixes them (see [Fixing the text](#fixing-the-text)).
 
 The OCR text of a scan's cover and title pages is mostly wrong, as their lettering is large or drawn, so the *Text*
 view shows pictures of those pages instead: the pages before the first chapter with lettering over two and a half
-times the size of the text, and little text besides. Where no picture can be made, only that lettering goes. A page that holds a picture and no text,
-such as an illustration, shows as its picture too. A picture that shares its page with text shows only in the page
+times the size of the text, and little text besides. Where no picture can be made, only that lettering goes. The back
+cover shows as its picture too, in the last chapter's section: one of the last two pages, with such lettering and a
+picture in colour. A last page in grey, such as the story's last page with THE END in large type, or a page in colour
+without large lettering keeps its text. A page that holds a picture and no text, such as an illustration or an inside
+cover with a barcode, shows as its picture too. A picture that shares its page with text shows only in the page
 view. The pictures are at most 800 pixels wide, in shades of grey unless the page has colour. Blank pages show
 nothing, and a run of pages left without text or picture shares one note to use the page view. Every page keeps its
 marker, so both views still share the same position. Pictures are made only for a book with text on most of its pages:

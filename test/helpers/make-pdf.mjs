@@ -70,9 +70,10 @@ export function makePdf(pages, { title, author, xmp, outline, jpx = [] } = {}) {
  * engine's text over it, drawn invisibly one word at a time, in Courier stretched to fill the word's box. Words are
  * { text, x, y, size, width } in PDF space; use ocrLine() to set a line the way OCR layers do. The pages `drawn`
  * (numbered from 1) have a drawing for their image instead: a dark cross on light paper, 8 by 8 pixels. The pages
- * `jpx` have their image stored as JPEG 2000, as scans often are, in even grey.
+ * `jpx` have their image stored as JPEG 2000, as scans often are, in even grey. The pages `coloured` are in colour,
+ * as a cover is: paper above, dark red below.
  */
-export function makeScannedPdf(pages, { width = 300, height = 480, drawn = [], jpx = [] } = {}) {
+export function makeScannedPdf(pages, { width = 300, height = 480, drawn = [], jpx = [], coloured = [] } = {}) {
   const objs = [];
   const add = (s) => { objs.push(s); return objs.length; };
   const fontId = add('<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>');
@@ -81,6 +82,9 @@ export function makeScannedPdf(pages, { width = 300, height = 480, drawn = [], j
   for (let i = 0; i < 8; i++) { cross[i * 8 + i] = 0x20; cross[i * 8 + 7 - i] = 0x20; }
   const drawingId = add(`<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 64 >>\nstream\n${cross.toString('latin1')}\nendstream`);
   const jpxId = add(jpxImage());
+  const colour = Buffer.alloc(8 * 8 * 3);
+  for (let i = 0; i < 64; i++) colour.set(i < 32 ? [0xf0, 0xe6, 0xc8] : [0x96, 0x14, 0x14], i * 3);
+  const colourId = add(`<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 192 >>\nstream\n${colour.toString('latin1')}\nendstream`);
   const str = (v) => `(${v.replace(/[()\\]/g, '\\$&')})`;
   const pageIds = [];
   const contentIds = [];
@@ -97,7 +101,7 @@ export function makeScannedPdf(pages, { width = 300, height = 480, drawn = [], j
   }
   const pagesId = objs.length + 1;
   pageIds.forEach((pid, i) => {
-    const image = drawn.includes(i + 1) ? drawingId : jpx.includes(i + 1) ? jpxId : imageId;
+    const image = drawn.includes(i + 1) ? drawingId : jpx.includes(i + 1) ? jpxId : coloured.includes(i + 1) ? colourId : imageId;
     objs[pid - 1] = `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${width} ${height}] /Contents ${contentIds[i]} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> /XObject << /Im1 ${image} 0 R >> >> >>`;
   });
   add(`<< /Type /Pages /Kids [${pageIds.map((p) => p + ' 0 R').join(' ')}] /Count ${pageIds.length} >>`);

@@ -19,7 +19,7 @@ const pdfInternals = { pageLines, linesToBlocks, lineKey, edgeBand, blocksToHtml
 import { convert, detectFormat } from '../server/converters/index.js';
 import { writeBundle, sniffImage, imageExt } from '../server/converters/bundle.js';
 import { makePdf, makeScannedPdf, ocrLine } from './helpers/make-pdf.mjs';
-import { composePage, isBlankPicture, greyPicture } from '../server/converters/page-picture.js';
+import { composePage, isBlankPicture, greyPicture, isColourPicture } from '../server/converters/page-picture.js';
 import { encodePng, KIND_GRAY_8BPP } from '../server/converters/png.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ereader-conv-'));
@@ -548,6 +548,64 @@ test('pdf: a scan\'s title page keeps its text but for the display lettering whe
   assert.match(html, /^<span class="pg" id="pg1"><\/span>\n<p>Anna Berg<\/p>/);
 });
 
+// A scanned book of one chapter whose last page of story ends with THE END in large type, and a last page `last`.
+function scannedBookWithBack(last, options) {
+  const W = 320;
+  const centred = (text, y, size) => ocrLine(text, W / 2 - (text.length * 0.56 + 0.3) * size / 2, y, size);
+  const words = ['on', 'and on', 'again', 'still'];
+  const story = (y, n, what) => Array.from({ length: n }, (_, i) => ocrLine(i === n - 1 ? `the ${what} ended there for the day.`
+    : `and so the ${what} went on and on, line after line of it, ${words[i % 4]}`, i === 0 ? 40 : 30, y - i * 13, 9)).flat();
+  return makeScannedPdf([
+    [...centred('CHAPTER I', 430, 14), ...story(400, 28, 'mill')],
+    story(460, 34, 'wheel'),
+    [...story(460, 20, 'river'), ...centred('THE END', 160, 26)],
+    last,
+  ], { width: W, height: 500, ...options });
+}
+
+test('pdf: a scan\'s back cover is its picture, and a last page of the book\'s own text stays text', async () => {
+  const lettering = ocrLine('THE MILLER', 160 - (10 * 0.56 + 0.3) * 15, 420, 30); // centred, as a book's title
+  const blurb = ['A miller and his daughter keep the old mill going', 'through a long wet year, until the river rises',
+    'and the whole valley has to help them save it.', 'A story of water, grain and good neighbours.'].flatMap((t, i) => ocrLine(t, 40, 360 - i * 12, 8));
+  const shown = async (pdf) => {
+    const book = await convertPdf(pdf);
+    return { book, html: book.sections.map((s) => serialize(s.nodes)).join('\n') };
+  };
+  // In colour, with the book's title in display lettering: its picture, none of its text, in the last chapter's section.
+  // The pages before it are a drawing, so a picture of them would not be blank.
+  const cover = await shown(scannedBookWithBack([...lettering, ...blurb], { coloured: [4], drawn: [3] }));
+  assert.match(cover.html, /<span class="pg" id="pg4"><\/span>\n<figure><img alt="" data-src="images\/p4_page\.png" loading="lazy" \/><\/figure>$/);
+  assert.doesNotMatch(cover.html, /MILLER|miller and his daughter/);
+  assert.deepEqual(cover.book.sections.map((s) => [s.pageStart, s.pageEnd, s.title]), [[1, 4, 'CHAPTER I']]);
+  // The story's last page has THE END in large type too, but it is grey: it stays text.
+  assert.match(cover.html, /the river ended there for the day\.<\/p>\n<h1[^>]*>THE END<\/h1>/);
+  // A grey page, or one in colour without lettering in display size, is a page of text: it keeps it.
+  const grey = await shown(scannedBookWithBack([...lettering, ...blurb], { drawn: [3, 4] }));
+  assert.match(grey.html, /<h1[^>]*>THE MILLER<\/h1>\n<p>A miller and his daughter/);
+  const plain = await shown(scannedBookWithBack(blurb, { coloured: [4] }));
+  assert.match(plain.html, /<span class="pg" id="pg4"><\/span>\n<p>A miller and his daughter/);
+  for (const { book } of [grey, plain]) assert.deepEqual([...book.images.keys()], []);
+});
+
+test('pdf: OCR text far smaller than a scan\'s text goes, as the engine read it into a barcode, and small print stays', async () => {
+  const W = 320;
+  const story = Array.from({ length: 30 }, (_, i) => ocrLine('and so the mill went on and on, line after line of it, still', 30, 460 - i * 13, 9)).flat();
+  // A copyright page at half the size of the text, as printed.
+  const small = ['Copyright 1957 by Anna Berg', 'All rights reserved. No part of this book may be', 'reproduced in any form without permission.',
+    'I. Title.', 'Printed in the United States of America'].flatMap((t, i) => ocrLine(t, 30, 300 - i * 9, 4.5));
+  const book = await convertPdf(makeScannedPdf([
+    [...ocrLine('7801', 20, 400, 1.6), ...ocrLine('52"316495', 20, 380, 1.4)], // the inside cover, with a barcode sticker
+    small,
+    [...ocrLine('CHAPTER I', 120, 470, 14), ...story],
+    story,
+  ], { width: W, height: 500, drawn: [1] }));
+  const html = book.sections.map((s) => serialize(s.nodes)).join('\n');
+  // The inside cover keeps no text, so it is a page without text: its picture.
+  assert.match(html, /^<span class="pg" id="pg1"><\/span>\n<figure><img alt="" data-src="images\/p1_page\.png" loading="lazy" \/><\/figure>\n<span class="pg" id="pg2"><\/span>/);
+  assert.doesNotMatch(html, /7801|316495/);
+  for (const line of ['Copyright 1957 by Anna Berg', 'I. Title.', 'Printed in the United States of America']) assert.ok(html.includes(line), line);
+});
+
 test('pictures of scanned pages: layers laid over one another, scaled down, and blank pages told apart', () => {
   // A 2 by 2 colour background, and over it a layer of 4 by 4 with alpha: black at the top left, clear at the top
   // right, half black and half clear at the bottom left, white at the bottom right.
@@ -583,6 +641,13 @@ test('pictures of scanned pages: layers laid over one another, scaled down, and 
   const tinted = { width: 2, height: 1, kind: 2, data: Uint8Array.from([235, 225, 200, 40, 35, 30]) };
   assert.deepEqual(greyPicture(tinted), { width: 2, height: 1, kind: KIND_GRAY_8BPP, data: Uint8Array.from([225, 36]) });
   assert.equal(greyPicture({ width: 2, height: 1, kind: 2, data: Uint8Array.from([235, 225, 200, 200, 30, 30]) }), null);
+  // In colour as a cover is: one pixel in a hundred coloured at least, unlike a page of text with a coloured mark.
+  const red = (share) => {
+    const pic = page(100, 100, () => false);
+    for (let i = 0; i < share * 10000; i++) pic.data.set([200, 30, 30], i * 3);
+    return pic;
+  };
+  assert.deepEqual([isColourPicture(red(0.01)), isColourPicture(red(0.003)), isColourPicture(tinted)], [true, false, false]);
   const png = encodePng(greyPicture(tinted));
   assert.equal(png[25], 0); // a PNG of grey only
 });

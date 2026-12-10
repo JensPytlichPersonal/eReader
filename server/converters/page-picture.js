@@ -88,6 +88,25 @@ const BLANK_STEP = 48;
 const BLANK_SHARE = 0.01;
 // The most two channels of a pixel may differ for it to count as grey: enough for the tint of old paper.
 const GREY_SPREAD = 64;
+// A cover is in colour all over. Measured on two scans: their covers had 13 to 85 % of their pixels coloured, their
+// text pages 0.1 % at most, and a title page with a coloured mark 0.3 %.
+const COVER_COLOUR = 0.01;
+
+/** The share of a picture's pixels (RGB, from composePage) that are coloured, not grey. */
+function colouredShare(pic) {
+  const n = pic.width * pic.height;
+  const d = pic.data;
+  let coloured = 0;
+  for (let i = 0; i < n * 3; i += 3) {
+    if (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) > GREY_SPREAD) coloured++;
+  }
+  return n ? coloured / n : 0;
+}
+
+/** Whether a page picture is in colour as a cover is, not a page of text with a coloured mark or two. */
+export function isColourPicture(pic) {
+  return colouredShare(pic) >= COVER_COLOUR;
+}
 
 /**
  * Whether a page picture (RGB, from composePage) is blank: paper, with perhaps a speck, a stain or a mark in pen.
@@ -110,12 +129,9 @@ export function isBlankPicture(pic) {
  * is coloured. As a PNG it takes about a third of the room. Else null.
  */
 export function greyPicture(pic) {
+  if (colouredShare(pic) > 0.001) return null;
   const n = pic.width * pic.height;
   const d = pic.data;
-  let coloured = 0;
-  for (let i = 0; i < n * 3; i += 3) {
-    if (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) > GREY_SPREAD && ++coloured > n / 1000) return null;
-  }
   const grey = new Uint8Array(n);
   for (let i = 0; i < n; i++) grey[i] = Math.round(luma(d, i * 3));
   return { width: pic.width, height: pic.height, kind: KIND_GRAY_8BPP, data: grey };
