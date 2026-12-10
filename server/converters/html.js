@@ -197,6 +197,7 @@ function markSceneBreaks(node) {
  */
 export function removeCreditLines(roots) {
   let seen = 0;
+  let before = ''; // the paragraph before, as some credits run over two
   const visit = (root, node) => {
     for (const child of [...node.children]) {
       if (seen >= CREDIT_REACH) return;
@@ -205,7 +206,9 @@ export function removeCreditLines(roots) {
       const text = textContent(child);
       if (!text.trim()) continue;
       seen++;
-      if (!PARAGRAPH_TAGS.has(child.name) || !isCreditLine(text) || child.attribs.id || findOne((e) => !!e.attribs.id || e.name === 'img', child.children, true)) continue;
+      const prev = before;
+      before = text;
+      if (!PARAGRAPH_TAGS.has(child.name) || !isCreditLine(text, prev) || child.attribs.id || findOne((e) => !!e.attribs.id || e.name === 'img', child.children, true)) continue;
       let parent = child.parent;
       removeElement(child);
       while (parent !== root && parent.parent && isEmptyNode(parent)) {

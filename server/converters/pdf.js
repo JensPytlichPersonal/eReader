@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { normalizeDocument, isSceneBreak, SCENE_BREAK, chooseCuts } from './html.js';
 import { assembleSections, SECTION_BUDGET, isChapterTitle, isChapterLine, chooseTitles } from './bundle.js';
 import { encodePng } from './png.js';
+import { composePage, isBlankPicture, greyPicture, isColourPicture } from './page-picture.js';
 import { isWatermark } from './watermarks.js';
 import { seriesFromXmp } from './series.js';
 
@@ -314,18 +315,56 @@ export function edgeBand(line) {
   return null;
 }
 
+const MARKER_ONLY_RE = /^(\d{1,3}|[*†‡§])$/; // a note number on a line of its own (the note text wrapped below it)
+// OCR text this much smaller than the body is what the engine read into a barcode, a stamp or a speck. Measured on two
+// scans: the smallest real print, on a copyright page, came to half the body size, and all below 0.4 was such junk.
+const OCR_SPECK = 0.4;
+
+/** The body size linesToBlocks measures a page's lines against: the document's when given, else the page's own. */
+function bodySizeOf(lines, ctx) {
+  const textLines = lines.filter((l) => !l.image);
+  return ctx.bodySize || median(textLines.filter((l) => l.text.length > 20).map((l) => l.size)) || median(textLines.map((l) => l.size)) || 10;
+}
+
+/**
+ * The lines of a page that are its text, with its pictures: without watermarks, running heads and feet, page numbers
+ * and, on a scan, what the OCR engine read into specks and barcodes. `ctx` as for linesToBlocks.
+ */
+function keepLines(lines, ctx = {}) {
+  const bodySize = bodySizeOf(lines, ctx);
+  const isRunning = ctx.isRunning || (() => false);
+  const ocr = !!ctx.ocr;
+  const smallSize = bodySize * (ocr ? 0.8 : 0.92);
+  // A note number printed on a line of its own (its text wrapped below it) looks like a page number
+  // when it falls in the bottom band; tell them apart by size and by the small line right under it.
+  const isMarkerLine = (l, i) => {
+    if (!MARKER_ONLY_RE.test(l.text) || l.size >= bodySize * 0.78) return false;
+    const next = lines.slice(i + 1).find((n) => !n.image);
+    return !!next && next.size < smallSize && l.y - next.y < next.size * 2.2 && Math.abs(next.x - l.x) < bodySize;
+  };
+  return lines.filter((l, i) => {
+    if (l.image) return true;
+    if (isWatermark(l.text)) return false;
+    if (ocr && (isOcrNoise(l.text) || l.size < bodySize * OCR_SPECK)) return false;
+    const band = edgeBand(l);
+    if (!band) return !isRunning(l);
+    if (isMarkerLine(l, i)) return true;
+    if (/^[\divxlc]+$/i.test(l.text.replace(/[\s|·•—–-]/g, ''))) return false;
+    if (isRunning(l)) return false;
+    return true;
+  });
+}
+
 /**
  * Turn a page's lines (and image placeholders) into blocks (headings, paragraphs, footnotes, images).
  * @param {object} ctx {bodySize, isRunning(line) -> boolean, ocr: the lines are the OCR text of a scan,
- *   pitch: the usual distance between the lines of such text}
+ *   pitch: the usual distance between the lines of such text, contents: the lines of a printed contents, each to
+ *   its entry (see findContents), titles: lines that are a chapter's title}
  */
-const MARKER_ONLY_RE = /^(\d{1,3}|[*†‡§])$/; // a note number on a line of its own (the note text wrapped below it)
-
 export function linesToBlocks(lines, ctx = {}) {
   if (!lines.length) return [];
   const textLines = lines.filter((l) => !l.image);
-  const bodySize = ctx.bodySize || median(textLines.filter((l) => l.text.length > 20).map((l) => l.size)) || median(textLines.map((l) => l.size)) || 10;
-  const isRunning = ctx.isRunning || (() => false);
+  const bodySize = bodySizeOf(lines, ctx);
   // Where the lines of the text start: low among them, as on a page of dialogue most long lines are first lines, indented.
   const starts = textLines.filter((l) => l.text.length > 40).map((l) => l.x).sort((a, b) => a - b);
   const leftEdge = starts.length ? starts[Math.floor(starts.length * 0.2)] : NaN;
@@ -337,25 +376,7 @@ export function linesToBlocks(lines, ctx = {}) {
   const ocr = !!ctx.ocr;
   const pitch = ctx.pitch || bodySize * 1.5;
   const smallSize = bodySize * (ocr ? 0.8 : 0.92);
-
-  // A note number printed on a line of its own (its text wrapped below it) looks like a page number
-  // when it falls in the bottom band; tell them apart by size and by the small line right under it.
-  const isMarkerLine = (l, i) => {
-    if (!MARKER_ONLY_RE.test(l.text) || l.size >= bodySize * 0.78) return false;
-    const next = lines.slice(i + 1).find((n) => !n.image);
-    return !!next && next.size < smallSize && l.y - next.y < next.size * 2.2 && Math.abs(next.x - l.x) < bodySize;
-  };
-  const kept = lines.filter((l, i) => {
-    if (l.image) return true;
-    if (isWatermark(l.text)) return false;
-    if (ocr && isOcrNoise(l.text)) return false;
-    const band = edgeBand(l);
-    if (!band) return !isRunning(l);
-    if (isMarkerLine(l, i)) return true;
-    if (/^[\divxlc]+$/i.test(l.text.replace(/[\s|·•—–-]/g, ''))) return false;
-    if (isRunning(l)) return false;
-    return true;
-  });
+  const kept = keepLines(lines, { ...ctx, bodySize });
 
   const startsNote = (l) => l.startsWithSup || /^\d{1,3}\s/.test(l.text) || /^[*†‡§]/.test(l.text) || MARKER_ONLY_RE.test(l.text);
   let footStart = kept.length;
@@ -394,6 +415,24 @@ export function linesToBlocks(lines, ctx = {}) {
   for (let i = 0; i < kept.length; i++) {
     const l = kept[i];
     if (l.image) { flush(); blocks.push({ type: 'img', src: l.image, text: '' }); continue; }
+    const entry = ctx.contents?.get(l);
+    if (entry) {
+      // A line of a printed contents, whatever its size, with the lines of its title before it: a link to its chapter.
+      if (entry.lines[0] !== l) continue;
+      flush();
+      const text = entry.lines.map((x) => x.text).join(' ').replace(/\s*(\.\s?){4,}\s*/g, ' … ');
+      const html = entry.lines.map((x) => x.html).join(' ').replace(/\s*(\.\s?){4,}\s*/g, ' … ');
+      blocks.push({ type: 'leader', text, html: entry.href ? `<a href="${entry.href}">${html.replace(/<\/?sup>/g, '')}</a>` : html });
+      continue;
+    }
+    if (ctx.titles?.has(l)) {
+      // A chapter's title the contents names, whatever its size: the heading the chapter begins with.
+      flush();
+      const last = blocks[blocks.length - 1];
+      if (last?.title) { last.text += ' ' + l.text; last.html += ' ' + l.html; }
+      else blocks.push({ type: 'h', level: 1, text: l.text, html: l.html, size: l.size, title: true });
+      continue;
+    }
     const prev = kept[i - 1] && !kept[i - 1].image ? kept[i - 1] : null;
     const inFoot = i >= footStart;
     // A scene break stands on its own, whatever its size and the lines around it.
@@ -608,11 +647,14 @@ function sectionStarts(pages, budget, startsChapter) {
     const body = bodies[i];
     const firstText = blocks.find((b) => b.type !== 'img');
     const opening = body.find((b) => b.type !== 'img');
+    const named = startsChapter(p);
     return {
       // The page's text: its body, the first block included when it joins the paragraph before, and its notes.
       chars: blocks.reduce((n, b) => n + b.text.length, 0),
-      chapter: startsChapter(p) || (firstText?.type === 'h' && firstText.level === 1) || titled.has(i),
-      title: titled.get(i),
+      chapter: !!named || (firstText?.type === 'h' && firstText.level === 1) || titled.has(i),
+      title: typeof named === 'string' ? named : titled.get(i),
+      // What names a section that has no chapter's title, such as a contents page's heading.
+      heading: firstText?.type === 'h' && firstText.level === 1 ? firstText.text : undefined,
       carriesOn: i > 0 && continues(pages[i - 1].blocks, body),
       // A heading at the foot of the page before belongs with this page.
       afterHeading: i > 0 && pages[i - 1].blocks.filter((b) => b.type !== 'fn').at(-1)?.type === 'h',
@@ -648,19 +690,20 @@ function sectionStarts(pages, budget, startsChapter) {
 
 /**
  * Merge per-page block lists into sections, adding page markers and joining paragraphs that
- * run across page breaks. Returns [{first, last, html, title}], `title` for a section that begins with a
- * chapter's title.
+ * run across page breaks. Returns [{first, last, html, title, heading}], `title` for a section that begins with a
+ * chapter's title, `heading` for one that begins with a top-level heading. `startsChapter(p)` is whether page p
+ * begins a chapter, or its title when that is known.
  */
 export function mergePages(pages, { budget = SECTION_BUDGET, startsChapter = () => false } = {}) {
   const sections = [];
   let cur = null;
   // `lastBlock` is the last paragraph as it went into the section, joined when it began on an earlier page.
-  const open = (p, title) => ({ first: p, last: p, parts: [], notes: [], lastBlock: null, title });
+  const open = (p, title, heading) => ({ first: p, last: p, parts: [], notes: [], lastBlock: null, title, heading });
   const flush = () => {
     if (!cur) return;
     const parts = [...cur.parts];
     if (cur.notes.length) parts.push(`<section class="endnotes">${cur.notes.join('\n')}</section>`);
-    sections.push({ first: cur.first, last: cur.last, html: parts.join('\n'), title: cur.title });
+    sections.push({ first: cur.first, last: cur.last, html: parts.join('\n'), title: cur.title, heading: cur.heading });
     cur = null;
   };
   const byPage = indexFootnotes(pages);
@@ -671,7 +714,7 @@ export function mergePages(pages, { budget = SECTION_BUDGET, startsChapter = () 
   pages.forEach(({ p, blocks }, i) => {
     if (starts.has(i)) flush();
     const marker = `<span class="pg" id="pg${p}"></span>`;
-    if (!cur) cur = open(p, info[i].title);
+    if (!cur) cur = open(p, info[i].title, info[i].heading);
     cur.last = p;
     const body = blocks.filter((b) => b.type !== 'fn');
     const notes = blocks.filter((b) => b.type === 'fn');
@@ -716,6 +759,155 @@ export function mergePages(pages, { budget = SECTION_BUDGET, startsChapter = () 
   return sections;
 }
 
+// A line of a printed contents: an entry's title, perhaps after its number ("12."), and the page it starts on, after
+// a space or a leader of dots. A leader may also end in a Roman page number (see LEADER_RE).
+const ENTRY_RE = /^(.+?)(?:\s*(?:[.·…_]\s?){2,}\s*|\s+)(\d{1,4})$/u;
+// A number or a chapter's word and number in front of a title: "12.", "XII", "Chapter 12:", "Part One".
+const TITLE_NUMBER_RE = /^(?:(?:chapter|part|book|kapitel|del|bog)\s+\S+|\d{1,3}|[ivxlc]{1,6})[.):]?\s+(?=\S)/iu;
+// The early part of a book, where its contents may be: a fifth of the pages, and the first 30 at least.
+const CONTENTS_REACH = 0.2;
+const CONTENTS_MIN_REACH = 30;
+
+/** A contents entry in a line of text: { title, n }, `n` the page number printed, null for a Roman one; or null. */
+function contentsEntry(text) {
+  if (text.length > 120) return null;
+  const m = ENTRY_RE.exec(text);
+  const title = (m ? m[1] : LEADER_RE.test(text) ? text.replace(LEADER_RE, '') : '').replace(/[\s.·…_]+$/u, '');
+  return /\p{L}.*\p{L}/u.test(title) ? { title, n: m ? Number(m[2]) : null } : null;
+}
+
+const squash = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+/** A title as it is compared: its letters and digits only, in lower case, with and without the number in front. */
+function titleKeys(text) {
+  return [...new Set([squash(text), squash(text.replace(TITLE_NUMBER_RE, ''))])].filter((k) => k.length >= 3);
+}
+
+/** The letters put in, left out or changed to make one string the other, or `most` + 1 when it takes more. */
+function editDistance(a, b, most) {
+  if (Math.abs(a.length - b.length) > most) return most + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    let low = i;
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      low = Math.min(low, row[j]);
+    }
+    if (low > most) return most + 1;
+    prev = row;
+  }
+  return prev[b.length];
+}
+
+// OCR misreads a letter here and there: titles that differ in a fifth of their letters at most are the same.
+const sameTitle = (a, b) => {
+  const most = Math.floor(Math.max(a.length, b.length) / 5);
+  return editDistance(a, b, most) <= most;
+};
+
+/** What may be a chapter's title at the top of a page: each of its first four lines, and two of them together. */
+function pageTops(page) {
+  if (!page.tops) {
+    const top = page.kept.filter((l) => !l.image).slice(0, 4);
+    const groups = [...top.map((l) => [l]), ...top.slice(1).map((l, i) => [top[i], l])];
+    page.tops = groups.filter((lines) => lines.every((l) => l.text.length < 150)).map((lines) => {
+      const text = lines.map((l) => l.text).join(' ');
+      return { lines, text, keys: titleKeys(text) };
+    });
+  }
+  return page.tops;
+}
+
+/** Where an entry's title is at the top of the page: { lines, text } there, and `long` when it begins on the line before the entry; or null. */
+function titleAt(page, entry) {
+  for (const [keys, long] of [[entry.keys, false], [entry.longKeys, true]]) {
+    for (const top of pageTops(page)) {
+      if (top.keys.some((k) => keys.some((e) => sameTitle(e, k)))) return { ...top, long };
+    }
+  }
+  return null;
+}
+
+/**
+ * A printed contents in the early part of the book: a run of at least four lines that each end in a page number,
+ * the numbers rising, on a page or a few in a row (see contentsEntry). Up to two other lines may stand between two
+ * entries, such as a part's name or the first half of a long title. The printed page numbers are a set distance
+ * from the PDF's pages: the one at which most entries find their title at the top of the page (see titleAt). The
+ * entries whose title is there are confirmed. A run counts only when at least three are, and at least half, so an
+ * index or a list of plates is not taken for contents.
+ * @param {Array<{p: number, kept: Array}>} pages every page in order, with its lines as keepLines keeps them
+ * @returns {{lines: Map, chapters: Array<{p: number, title: string, lines: Array}>}} `lines` takes each line of the
+ *   entries of a run that counts to its entry, { lines, href }: the lines it is printed on, and a link to the page
+ *   of a confirmed one. `chapters` are those pages in order, with the chapter's title and the lines it is on there.
+ */
+function findContents(pages) {
+  const reach = Math.max(CONTENTS_MIN_REACH, Math.ceil(pages.length * CONTENTS_REACH));
+  const runs = [];
+  let run = null;
+  let between = []; // the lines since the last entry
+  for (const page of pages) {
+    if (page.p > reach) break;
+    if (run && page.p > run.last + 1) run = null;
+    for (const l of page.kept) {
+      if (l.image) continue;
+      const entry = contentsEntry(l.text);
+      if (!entry) {
+        between.push(l);
+        if (between.length > 2) run = null;
+        continue;
+      }
+      const lastN = run?.entries.findLast((e) => e.n != null)?.n;
+      if (!run || (entry.n != null && lastN != null && entry.n < lastN)) runs.push(run = { entries: [] });
+      run.entries.push({ ...entry, line: l, before: between.at(-1) || null });
+      run.last = page.p;
+      between = [];
+    }
+  }
+
+  const byNumber = new Map(pages.map((page) => [page.p, page]));
+  const out = { lines: new Map(), chapters: [] };
+  const taken = new Set();
+  for (const { entries, last } of runs) {
+    const numbered = entries.filter((e) => e.n != null);
+    if (entries.length < 4 || numbered.length < 3 || numbered.at(-1).n <= numbered[0].n) continue;
+    for (const e of numbered) {
+      e.keys = titleKeys(e.title);
+      e.longKeys = e.before ? titleKeys(`${e.before.text} ${e.title}`) : [];
+    }
+    // The chapters come after their contents.
+    const votes = new Map();
+    for (const e of numbered) {
+      for (const page of pages) if (page.p > last && titleAt(page, e)) votes.set(page.p - e.n, (votes.get(page.p - e.n) || 0) + 1);
+    }
+    let offset = null;
+    for (const [o, n] of votes) if (offset == null || n > votes.get(offset) || (n === votes.get(offset) && Math.abs(o) < Math.abs(offset))) offset = o;
+    if (offset == null) continue;
+    const found = new Map();
+    for (const e of numbered) {
+      const page = byNumber.get(e.n + offset);
+      const at = page && page.p > last ? titleAt(page, e) : null;
+      if (at) found.set(e, { p: page.p, at });
+    }
+    if (found.size < 3 || found.size * 2 < numbered.length) continue;
+    for (const e of entries) {
+      const hit = found.get(e);
+      const lines = hit?.at.long ? [e.before, e.line] : [e.line];
+      const entry = { lines, href: hit ? `#pg${hit.p}` : null };
+      for (const l of lines) out.lines.set(l, entry);
+      if (!hit || taken.has(hit.p)) continue;
+      taken.add(hit.p);
+      // The title as the chapter's page has it, which has the better capitals, unless only the contents has small letters.
+      const caps = (s) => !/\p{Ll}/u.test(s);
+      const printed = (hit.at.long ? `${e.before.text} ${e.title}` : e.title).replace(TITLE_NUMBER_RE, '');
+      const title = caps(hit.at.text) && !caps(printed) ? printed : hit.at.text;
+      out.chapters.push({ p: hit.p, title, lines: hit.at.lines });
+    }
+  }
+  out.chapters.sort((a, b) => a.p - b.p);
+  return out;
+}
+
 /** Real font names become known once the page's operators are parsed. */
 async function fontStyles(page, textContent) {
   const styles = {};
@@ -734,7 +926,9 @@ const SCAN_COVER = 0.85; // images covering this much of a page are the page its
 /**
  * What a page's operators tell that its text cannot: the raster images and their boxes (page space, top down), whether
  * they cover the page (`scan`), and whether the text is an OCR layer over them (`ocr`): drawn invisibly, or drawn first
- * and covered by the scan. Images are placed whether or not they can be decoded here.
+ * and covered by the scan. Images are placed whether or not they can be decoded here; an `upright` one is neither
+ * turned nor mirrored. `masks` counts what paints with images in other ways: stencil masks, which paint in the fill
+ * colour, and images pdf.js paints in groups or repeats.
  */
 export function readOperators(ops, OPS, viewport) {
   const images = [];
@@ -746,11 +940,14 @@ export function readOperators(ops, OPS, viewport) {
     m1[0] * m2[4] + m1[2] * m2[5] + m1[4], m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
   ];
   const shows = new Set([OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText]);
+  const otherImages = new Set([OPS.paintImageMaskXObjectGroup, OPS.paintImageXObjectRepeat, OPS.paintImageMaskXObjectRepeat,
+    OPS.paintSolidColorImageMask, OPS.paintInlineImageXObjectGroup].filter((op) => op != null));
   const coverArea = viewport.width * viewport.height * SCAN_COVER;
   let covered = 0;
   let text = 0;
   let invisible = 0;
   let beforeScan = 0;
+  let masks = 0;
   for (let i = 0; i < ops.fnArray.length; i++) {
     const fn = ops.fnArray[i];
     const args = ops.argsArray[i];
@@ -770,11 +967,14 @@ export function readOperators(ops, OPS, viewport) {
       const ys = [0, ctm[1], ctm[3], ctm[1] + ctm[3]].map((v) => v + ctm[5]);
       const x = Math.min(...xs), w = Math.max(...xs) - x, top = Math.min(...ys), h = Math.max(...ys) - top;
       covered += Math.max(0, Math.min(x + w, viewport.width) - Math.max(x, 0)) * Math.max(0, Math.min(top + h, viewport.height) - Math.max(top, 0));
-      if (fn !== OPS.paintImageMaskXObject) images.push({ id: args[0], x, top, w, h });
-    }
+      // Not turned or mirrored. An image's first row is the top of its unit square, so the y axis, which runs down here, is flipped.
+      const upright = Math.abs(ctm[1]) < 1e-6 && Math.abs(ctm[2]) < 1e-6 && ctm[0] > 0 && ctm[3] < 0;
+      if (fn !== OPS.paintImageMaskXObject) images.push({ id: args[0], x, top, w, h, upright });
+      else masks++;
+    } else if (otherImages.has(fn)) masks++;
   }
   const scan = covered >= coverArea;
-  return { images, scan, ocr: text > 0 && (invisible * 2 > text || (scan && beforeScan * 2 > text)) };
+  return { images, scan, ocr: text > 0 && (invisible * 2 > text || (scan && beforeScan * 2 > text)), masks };
 }
 
 /** Raster images worth keeping in the text (not decorations, not the page itself), as pseudo-lines positioned in PDF space, with PNG data. */
@@ -799,7 +999,14 @@ function pageImages(page, viewport, found, pageNo, images) {
   return out;
 }
 
-async function openPdf(buffer) {
+/**
+ * Open a PDF with pdf.js. With `decodeImages`, pdf.js also loads the decoders for the JPEG 2000 and JBIG2 images
+ * scans are stored as. Decoding them takes 60 to 100 ms for a page of a scan, so it is done only for the pages
+ * shown as pictures (see scanPictures). Without it, they are switched off: pdf.js keeps a decoder it has loaded for
+ * the rest of the process, and a document opened without one would use it anyway, so the next scan's text pass would
+ * decode all its pages (14 s for a book of 228 pages).
+ */
+async function openPdf(buffer, { decodeImages = false } = {}) {
   const pdfjs = await loadPdfjs();
   const task = pdfjs.getDocument({
     data: new Uint8Array(buffer),
@@ -809,6 +1016,7 @@ async function openPdf(buffer) {
     standardFontDataUrl: path.join(pdfjsDir, 'standard_fonts') + path.sep,
     cMapUrl: path.join(pdfjsDir, 'cmaps') + path.sep,
     cMapPacked: true,
+    ...(decodeImages ? { wasmUrl: path.join(pdfjsDir, 'wasm') + path.sep } : { useWasm: false }),
     verbosity: 0,
   });
   try {
@@ -837,14 +1045,89 @@ async function documentMetadata(doc) {
   return { title, author, series };
 }
 
+// pdf.js sends each image of a page once it has read the page's operators, or null for one it cannot decode: for a
+// page of a scan, 50 ms at most. An image that has not come after this long will not come.
+const IMAGE_WAIT = 5000;
+
+/** An image pdf.js has not sent within IMAGE_WAIT. */
+class ImageLate extends Error {}
+
+/**
+ * A decoded image of the page once pdf.js has it ready, which may be after its operators are; null when it fails.
+ * Rejects with ImageLate when it does not come.
+ */
+function imageData(page, id) {
+  if (typeof id !== 'string') return Promise.resolve(id); // an inline image comes with its operator
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new ImageLate(id)), IMAGE_WAIT);
+    const done = (img) => { clearTimeout(timer); resolve(img || null); };
+    try { (id.startsWith('g_') ? page.commonObjs : page.objs).get(id, done); } catch { done(null); }
+  });
+}
+
+// pdf.js keeps its image decoders, and the options that switch them on, for all the documents of the process:
+// opening a document sets the options, and closing one unloads the decoders. Conversions run one at a time (see
+// processing/queue.js), but a book's details may be read during one, so such a read and the making of pictures of
+// pages wait for each other.
+let decoderTurn = Promise.resolve();
+function inTurn(fn) {
+  const run = decoderTurn.then(fn);
+  decoderTurn = run.catch(() => {});
+  return run;
+}
+
+/**
+ * Pictures of the scanned pages `wanted`, from a second copy of the document that decodes their images, added to
+ * `images` as PNG (see composePage). Returns, by page number, the picture's name in `images`, or '' for a blank
+ * page. A page that cannot be drawn here is left out: one with a stencil mask or an image turned on the page, or one
+ * whose images do not decode. So is one of the pages `covers` whose picture is not in colour as a cover's is.
+ */
+async function scanPictures(buffer, wanted, images, covers = new Set()) {
+  const out = new Map();
+  if (!wanted.length) return out;
+  return inTurn(async () => {
+    let opened = null;
+    try {
+      const { OPS } = await loadPdfjs();
+      opened = await openPdf(buffer, { decodeImages: true });
+      // A decoder that failed to load for a document opened without them goes, so this one loads it.
+      await opened.doc.cleanup();
+      for (const p of wanted) {
+        let page = null;
+        try {
+          page = await opened.doc.getPage(p);
+          const viewport = page.getViewport({ scale: 1 });
+          const found = readOperators(await page.getOperatorList(), OPS, viewport);
+          if (!found.scan || found.masks || !found.images.every((im) => im.upright)) continue;
+          const layers = [];
+          for (const im of found.images) layers.push({ ...im, img: await imageData(page, im.id) });
+          if (!layers.every(({ img }) => img?.data && img.width && img.height)) continue;
+          const pic = composePage(layers, viewport);
+          if (covers.has(p) && !isColourPicture(pic)) continue;
+          if (isBlankPicture(pic)) { out.set(p, ''); continue; }
+          const name = `images/p${p}_page.png`;
+          images.set(name, encodePng(greyPicture(pic) || pic));
+          out.set(p, name);
+        } catch (err) {
+          // The page keeps its notice. An image that never came means the decoders stopped: so do the pictures.
+          if (err instanceof ImageLate) break;
+        } finally { page?.cleanup(); }
+      }
+    } catch { /* no pictures */ } finally { await opened?.task.destroy(); }
+    return out;
+  });
+}
+
 /** Reads only the book's details, without converting it. */
-export async function readPdfMetadata(buffer) {
-  const { task, doc } = await openPdf(buffer);
-  try {
-    return { ...(await documentMetadata(doc)), language: '', format: 'pdf' };
-  } finally {
-    await task.destroy();
-  }
+export function readPdfMetadata(buffer) {
+  return inTurn(async () => {
+    const { task, doc } = await openPdf(buffer);
+    try {
+      return { ...(await documentMetadata(doc)), language: '', format: 'pdf' };
+    } finally {
+      await task.destroy();
+    }
+  });
 }
 
 export async function convertPdf(buffer) {
@@ -909,9 +1192,13 @@ export async function convertPdf(buffer) {
     }
     let imgs = [];
     if (hasText && !scanned) { try { imgs = pageImages(page, viewport, found.images, p, images); } catch { imgs = []; } }
-    raw.push({ p, items: tc.items, viewport, styles, imgs, ocrLines });
+    raw.push({ p, items: tc.items, viewport, styles, imgs, ocrLines, scanned });
     page.cleanup();
   }
+  // Closed before pictures of pages are made: pdf.js keeps its image decoders for all documents, and a closed
+  // document lets go of the one that failed here, as it was not loaded.
+  const pageCount = doc.numPages;
+  await task.destroy();
   const bodySize = median(bodySizes);
   const ocrBodySize = median(ocrSizes);
   const ocrPitch = median(ocrGaps);
@@ -919,7 +1206,7 @@ export async function convertPdf(buffer) {
   // Lines per page, and the running header/footer keys counted across pages.
   const pages = [];
   const keyCounts = new Map();
-  for (const { p, items, viewport, styles, imgs, ocrLines } of raw) {
+  for (const { p, items, viewport, styles, imgs, ocrLines, scanned } of raw) {
     const { lines } = ocrLines ? { lines: ocrLines } : pageLines(items, viewport, styles, { bodySize });
     for (const l of lines) {
       const band = edgeBand(l);
@@ -927,10 +1214,10 @@ export async function convertPdf(buffer) {
       const k = `${band}:${lineKey(l)}`;
       keyCounts.set(k, (keyCounts.get(k) || 0) + 1);
     }
-    pages.push({ p, ocr: !!ocrLines, lines: [...lines, ...imgs].sort((a, b) => b.y - a.y) });
+    pages.push({ p, ocr: !!ocrLines, scanned, lines: [...lines, ...imgs].sort((a, b) => b.y - a.y) });
   }
   raw.length = 0;
-  const threshold = Math.max(3, Math.ceil(doc.numPages * 0.02));
+  const threshold = Math.max(3, Math.ceil(pageCount * 0.02));
   const numbered = numberedRunningLines(pages);
   const runningKeys = new Set([...keyCounts].filter(([, n]) => n >= threshold).map(([k]) => k));
   for (const l of numbered) runningKeys.add(`${edgeBand(l)}:${lineKey(l)}`);
@@ -940,31 +1227,91 @@ export async function convertPdf(buffer) {
   const misreadNumber = (l) => outermost.has(l) && numberVariants(lineKey(l)).some((k) => runningKeys.has(`${edgeBand(l)}:${k}`));
   const isRunning = (l) => numbered.has(l) || (l.text.length < 120 && (runningKeys.has(`${edgeBand(l)}:${lineKey(l)}`) || misreadNumber(l)));
 
-  // Pass 2: blocks per page, merged into sections.
-  let emptyPages = 0;
-  const pageBlocks = pages.map(({ p, ocr, lines }) => {
-    const blocks = linesToBlocks(lines, ocr ? { bodySize: ocrBodySize, isRunning, ocr, pitch: ocrPitch } : { bodySize, isRunning });
-    if (!blocks.some((b) => b.type !== 'img')) emptyPages++;
-    if (!blocks.length) blocks.push({ type: 'p', text: '', html: `<span class="pdf-empty">[Page ${p} has no extractable text - use the page view]</span>`, cont: false, bullet: false });
-    return { p, blocks };
+  // Pass 2: blocks per page. A printed contents is looked for first, in the lines as they are kept: its lines become
+  // links to their chapters, and when the PDF has no outline, it gives the chapters' pages and titles.
+  const ctxOf = ({ ocr }) => (ocr ? { bodySize: ocrBodySize, isRunning, ocr, pitch: ocrPitch } : { bodySize, isRunning });
+  for (const page of pages) page.kept = keepLines(page.lines, ctxOf(page));
+  const contents = findContents(pages);
+  const titleLines = new Set();
+  const named = new Map(); // chapter page -> its title
+  if (!outlineToc.length) {
+    for (const { p, title: name, lines } of contents.chapters) {
+      chapterPages.add(p);
+      named.set(p, name);
+      for (const l of lines) titleLines.add(l);
+    }
+  }
+  const blocksOf = (page, lines = page.lines) => linesToBlocks(lines, { ...ctxOf(page), contents: contents.lines, titles: titleLines });
+  const pageBlocks = pages.map((page) => ({ p: page.p, blocks: blocksOf(page) }));
+
+  // A scan's pages of pictures alone show as pictures, and so do its cover and title pages: those before its first
+  // chapter with lettering in display size, on which OCR is at its weakest, and little text. Only a book with text on
+  // most pages has them made: a scan without OCR text would be all pictures, which the page view shows already.
+  const display = ocrBodySize * 2.5;
+  const bodyLines = (page) => page.kept.filter((l) => !l.image && l.text.length >= 30).length;
+  const firstBlock = (i) => pageBlocks[i].blocks.find((b) => b.type !== 'img');
+  const namesChapter = (page, i) => {
+    const first = firstBlock(i);
+    return chapterPages.has(page.p) || (first?.type === 'h' && isChapterTitle(first.text)) || (first?.type === 'p' && isChapterLine(first.text));
+  };
+  const opensChapter = (page, i) => namesChapter(page, i) || (firstBlock(i)?.type === 'h' && firstBlock(i).level === 1);
+  const firstChapter = contents.chapters[0]?.p ?? pages.find((page, i) => bodyLines(page) >= 4 && opensChapter(page, i))?.p
+    ?? pages.find((page) => bodyLines(page) >= 4)?.p ?? Infinity;
+  const lettered = (page) => page.ocr && page.scanned && page.kept.some((l) => !l.image && l.size > display);
+  const titlePage = (page) => lettered(page) && page.p < firstChapter && bodyLines(page) < 4 && !page.kept.some((l) => contents.lines.has(l));
+  // The back cover is shown as its picture too, as the OCR text of a blurb set over a picture is mostly wrong: one of
+  // the last two pages, after the first chapter and opening none, with display lettering and, unlike a last page of
+  // the story set in large type, a picture in colour (see isColourPicture). One whose picture is grey keeps its text.
+  const lastPages = new Set(pages.slice(-2).map((page) => page.p));
+  const backCover = (page, i) => lettered(page) && lastPages.has(page.p) && page.p > firstChapter && !namesChapter(page, i);
+  const hasText = (i) => pageBlocks[i].blocks.some((b) => b.type !== 'img');
+  const covers = new Set(pages.filter(backCover).map((page) => page.p));
+  const pictured = pages.filter((page, i) => hasText(i)).length * 2 >= pageCount
+    ? pages.filter((page, i) => page.scanned && (titlePage(page) || covers.has(page.p) || !hasText(i))) : [];
+  const pictures = await scanPictures(buffer, pictured.map((page) => page.p), images, covers);
+  const blank = new Set();
+  pages.forEach((page, i) => {
+    const name = pictures.get(page.p);
+    if (name) pageBlocks[i].blocks = [{ type: 'img', src: name, text: '' }];
+    // Without a picture, only the lettering goes.
+    else if (titlePage(page)) pageBlocks[i].blocks = blocksOf(page, page.lines.filter((l) => !(l.size > display)));
+    else if (name === '') blank.add(page.p);
   });
-  const merged = mergePages(pageBlocks, { budget: SECTION_BUDGET, startsChapter: (p) => chapterPages.has(p) });
+  const emptyPages = pages.filter((page, i) => !hasText(i)).length;
+  // A run of pages that show nothing, blank pages aside, shares one notice. Each page keeps its marker.
+  const bare = (i) => !pageBlocks[i].blocks.length && !blank.has(pageBlocks[i].p);
+  for (let i = 0; i < pageBlocks.length; i++) {
+    if (!bare(i)) continue;
+    let j = i;
+    while (j + 1 < pageBlocks.length && bare(j + 1)) j++;
+    const [from, to] = [pageBlocks[i].p, pageBlocks[j].p];
+    const note = from === to ? `[Page ${from} has no extractable text - use the page view]` : `[Pages ${from}-${to} have no text - use the page view]`;
+    pageBlocks[i].blocks.push({ type: 'p', text: '', html: `<span class="pdf-empty">${note}</span>`, cont: false, bullet: false });
+    i = j;
+  }
+
+  const merged = mergePages(pageBlocks, { budget: SECTION_BUDGET, startsChapter: (p) => named.get(p) || chapterPages.has(p) });
+  // A link to a page, as from a contents line, leads to the section that holds the page's marker.
+  const markerAt = new Map();
+  for (const s of merged) for (const m of s.html.matchAll(/<span class="pg" id="(pg\d+)">/g)) markerAt.set(`#${m[1]}`, s.first);
   const chapters = merged.map((s) => {
     const { root } = normalizeDocument(`<body>${s.html}</body>`, {
       resolveImage: (src) => (images.has(src) ? src : null),
-      resolveLink: (href) => (href.startsWith('#') ? `pages${s.first}${href}` : null),
+      resolveLink: (href) => (href.startsWith('#') ? `pages${markerAt.get(href) ?? s.first}${href}` : null),
     });
-    return { root, key: `pages${s.first}`, page: s.first, pageStart: s.first, pageEnd: s.last, title: s.title || (s.first === s.last ? `Page ${s.first}` : `Pages ${s.first}-${s.last}`) };
+    // Named by its chapter's title, else by the heading it opens with, such as a contents page's, else by its pages.
+    const title = s.title || s.heading || (s.first === s.last ? `Page ${s.first}` : `Pages ${s.first}-${s.last}`);
+    return { root, key: `pages${s.first}`, page: s.first, pageStart: s.first, pageEnd: s.last, title };
   });
 
-  const { sections, toc } = assembleSections(chapters, { toc: outlineToc, budget: Infinity });
-  await task.destroy();
+  const toc = outlineToc.length ? outlineToc : contents.chapters.map(({ p, title: name }) => ({ title: name, key: `#pg${p}` }));
+  const { sections, toc: bookToc } = assembleSections(chapters, { toc, budget: Infinity });
   return {
     meta: { title, author, language: '', format: 'pdf', series },
     sections,
-    toc: toc.length ? toc : [],
+    toc: bookToc.length ? bookToc : [],
     images,
     // A scanned book is shown as its pages at first: the text of a scan is only as good as the OCR engine made it.
-    extra: { pageCount: doc.numPages, textPages: doc.numPages - emptyPages, scanned: scannedPages * 2 >= doc.numPages, original: 'original.pdf' },
+    extra: { pageCount, textPages: pageCount - emptyPages, scanned: scannedPages * 2 >= pageCount, original: 'original.pdf' },
   };
 }
