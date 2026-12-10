@@ -321,9 +321,11 @@ In every format, a paragraph holding only a mark such as `*`, `* * *`, `#` or `~
 shows as three spaced asterisks. In a PDF a lone `*` line counts too, while `* item`, `- item` and `• item` lines
 stay list items.
 
-**Scanned books.** A PDF of page images, such as a book from the Internet Archive, opens in the *Original pages*
-view, which draws the JBIG2, CCITT fax and JPEG 2000 images scans are usually stored as. Most scans also carry the
-text an OCR engine read from the pages, invisible under the images, and that text is what the *Text* view reflows. OCR
+**Scanned books.** A PDF of page images, such as a book from the Internet Archive, shows its pages in the
+*Original pages* view, which draws the JBIG2, CCITT fax and JPEG 2000 images scans are usually stored as. Most scans
+also carry the text an OCR engine read from the pages, invisible under the images, and that text is what the *Text*
+view reflows. A scan opens in the *Text* view when at least half its pages have such text, and in *Original pages*
+when it has little or none. OCR
 places each word by the box around it, so on a scan the converter groups words into lines by how their boxes overlap,
 tells headings by their size together with their centring or the space around them, starts paragraphs at indented
 lines, keeps quote marks with their words, and drops what the engine read into pictures and specks. Text less than

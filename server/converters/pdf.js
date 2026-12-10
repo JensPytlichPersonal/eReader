@@ -1311,7 +1311,7 @@ export async function convertPdf(buffer) {
     sections,
     toc: bookToc.length ? bookToc : [],
     images,
-    // A scanned book is shown as its pages at first: the text of a scan is only as good as the OCR engine made it.
+    // A scanned book opens as text when at least half its pages have text (textPages), and as its pages otherwise.
     extra: { pageCount, textPages: pageCount - emptyPages, scanned: scannedPages * 2 >= pageCount, original: 'original.pdf' },
   };
 }
