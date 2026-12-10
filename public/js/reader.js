@@ -797,12 +797,15 @@ async function checkRemote() {
 }
 
 // ---------------------------------------------------------------- pdf page mode
-// A PDF opens in the view last used for it on this device. Until then a scan opens as its pages, as its text is only
-// as good as the OCR engine made it; other PDFs open in the view last chosen for any PDF.
+// A PDF opens in the view last used for it on this device. Until then a scan opens as text when at least half its
+// pages carry OCR text, and as its pages when it has little or none to show; other PDFs open in the view last chosen
+// for any PDF.
 const pdfModeKey = `ereader.pdfmode.${bookId}`;
 function initialPdfMode() {
   try { const mode = localStorage.getItem(pdfModeKey); if (mode === 'text' || mode === 'pages') return mode; } catch { /* ignore */ }
-  return state.manifest.scanned ? 'pages' : settings.pdfMode;
+  const m = state.manifest;
+  if (m.scanned) return (m.textPages || 0) * 2 >= (m.pageCount || 1) ? 'text' : 'pages';
+  return settings.pdfMode;
 }
 function rememberPdfMode(mode) {
   try { localStorage.setItem(pdfModeKey, mode); } catch { /* ignore */ }
