@@ -190,11 +190,13 @@ of `public/js/api.js`.
 
 **Boox Go 6 (and other e-ink Android devices).** Open the address in the built-in browser or Chrome,
 sign in once (sessions last a year), then use the browser's "Add to home screen" so it opens full
-screen. The app opens in its *E-ink* look there; if it did not, *Look* under **Aa** in the reader
-switches it. In the same panel pick *Light* and turn on *High contrast (e-ink)*; if the letters
-still look thin, choose a heavier *Text weight* (*Medium* or *Semibold*). Tap the right
-third of the screen for the next page, the left third for the previous page, the middle for the menu.
-Swiping can be turned off there if your device registers accidental swipes.
+screen. On an e-ink reader, and on any device in the *E-ink* look, that also hides Android's own status
+bar with the clock and battery. Other devices keep it. An app added before this may keep the bar until
+you remove it from the home screen and add it again. The app opens in its *E-ink* look there; if it did
+not, *Look* under **Aa** in the reader switches it. In the same panel pick *Light* and turn on *High
+contrast (e-ink)*; if the letters still look thin, choose a heavier *Text weight* (*Medium* or
+*Semibold*). Tap the right third of the screen for the next page, the left third for the previous page,
+the middle for the menu. Swiping can be turned off there if your device registers accidental swipes.
 
 **iPhone and iPad.** Open it in Safari, tap Share, then *Add to Home Screen*. It runs full screen
 without browser chrome; the safe areas around the notch and home indicator are respected. iOS ends a home

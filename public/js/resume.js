@@ -39,9 +39,10 @@ export function forgetOpenBook() {
   markStarted();
 }
 
-// navigator.standalone is iOS's own; other browsers have the display mode.
+// navigator.standalone is iOS's own; other browsers have the display mode, which is fullscreen on an e-ink
+// reader (manifest-eink.webmanifest) and standalone elsewhere.
 function standalone() {
-  try { return navigator.standalone === true || matchMedia('(display-mode: standalone)').matches; } catch { return false; }
+  try { return navigator.standalone === true || matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches; } catch { return false; }
 }
 
 /**

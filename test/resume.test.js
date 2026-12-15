@@ -49,10 +49,10 @@ after(() => {
 });
 
 /** A page in a browser: running as a home screen app or not, with this device's storage. */
-function page({ local = storage(), session = storage(), standalone = true, ios = false } = {}) {
+function page({ local = storage(), session = storage(), standalone = true, ios = false, mode = 'standalone' } = {}) {
   put('localStorage', local);
   put('sessionStorage', session);
-  put('matchMedia', (query) => ({ matches: standalone && !ios && query === '(display-mode: standalone)' }));
+  put('matchMedia', (query) => ({ matches: standalone && !ios && query === `(display-mode: ${mode})` }));
   put('navigator', ios ? { standalone } : {});
   return { local, session };
 }
@@ -86,6 +86,13 @@ test('on iOS a home screen app is known by navigator.standalone', () => {
   const { local } = page({ ios: true });
   noteOpenBook(ID);
   page({ local, ios: true });
+  assert.equal(resumeOnStart(), `/read/${ID}`);
+});
+
+test('on an e-ink reader the home screen app runs full screen, and goes back into the book too', () => {
+  const { local } = page({ mode: 'fullscreen' });
+  noteOpenBook(ID);
+  page({ local, mode: 'fullscreen' });
   assert.equal(resumeOnStart(), `/read/${ID}`);
 });
 
