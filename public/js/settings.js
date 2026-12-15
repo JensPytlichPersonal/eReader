@@ -140,7 +140,8 @@ export const EINK_DEVICE = /boox|onyx|kobo|kindle|tolino|pocketbook|remarkable|b
  * The look of the app on this device: 'soft' (css/soft.css, for phones, tablets and laptops) or 'eink'
  * (black on white, thick lines, no motion). A look picked in the settings wins; until then an e-ink
  * reader, or a device with high contrast on, gets 'eink' and any other 'soft'. The script in the <head>
- * of every page repeats this, so a page never shows in the wrong look first: keep the two in step.
+ * of every page repeats this, so a page never shows in the wrong look first: keep the two in step. That
+ * script also gives an e-ink reader, or a device in the e-ink look, the manifest without Android's status bar.
  */
 export function resolveSkin(s) {
   if (s.skin === 'soft' || s.skin === 'eink') return s.skin;
